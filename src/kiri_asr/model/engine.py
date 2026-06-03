@@ -1,0 +1,142 @@
+"""Streaming transducer recognition on onnxruntime.
+
+The model is three ONNX files:
+  encoder  feature frames + its own memory of the past -> one vector per 40 ms of audio
+  decoder  the last two output tokens                  -> a vector summarising them
+  joiner   encoder vector + decoder vector             -> a score for every token and for "nothing"
+
+A stream is decoded one encoder chunk at a time (the chunk length is fixed in the model
+file), so text is available while audio is still arriving.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+
+from .features import NUM_MEL, SAMPLE_RATE, OnlineFbank
+from .resample import Resampler
+
+BLANK = 0                      # token id of "nothing on this frame"
+
+
+def load_tokens(path) -> List[str]:
+    table: Dict[int, str] = {}
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.rstrip("\n")
+            if not line:
+                continue
+            piece, idx = line.rsplit(" ", 1)
+            table[int(idx)] = piece
+    return [table.get(i, "") for i in range(max(table) + 1)]
+
+
+class Stream:
+    """State of one audio stream: buffered features, encoder memory, hypotheses."""
+
+    def __init__(self, rec: "Recognizer"):
+        self._rec = rec
+        self._resampler: Optional[Resampler] = None
+        self._fbank = OnlineFbank()
+        self._frames = np.zeros((0, NUM_MEL), np.float32)   # features not yet given to the encoder
+        self.enc_states = rec._initial_states()
+        self.input_done = False
+        self.reset_decoding()
+
+    def reset_decoding(self) -> None:
+        """Start with no tokens written."""
+        # "no token yet" is -1 (the decoder ignores it), followed by one blank: as in training
+        ctx = (-1,) * (self._rec.context_size - 1) + (BLANK,)
+        # tokens -> log prob
+        self.hyps: Dict[Tuple[int, ...], float] = {ctx: 0.0}
+
+    def accept_waveform(self, sample_rate: int, samples: np.ndarray) -> None:
+        x = np.asarray(samples, np.float32)
+        if sample_rate != SAMPLE_RATE:
+            if self._resampler is None:
+                self._resampler = Resampler(sample_rate, SAMPLE_RATE)
+            x = self._resampler.feed(x)
+        self._push(self._fbank.feed(x))
+
+    def input_finished(self) -> None:
+        if self.input_done:
+            return
+        if self._resampler is not None:
+            self._push(self._fbank.feed(self._resampler.flush()))
+        self._push(self._fbank.flush())
+        self.input_done = True
+
+    def _push(self, feats: np.ndarray) -> None:
+        if len(feats):
+            self._frames = np.concatenate([self._frames, feats])
+
+    def best(self) -> Tuple[Tuple[int, ...], float]:
+        """The most likely hypothesis."""
+        return max(self.hyps.items(), key=lambda kv: kv[1])
+
+
+class Recognizer:
+    def __init__(self, encoder, decoder, joiner, tokens, num_threads: int = 1):
+        import onnxruntime as ort
+
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = max(1, int(num_threads))
+        so.inter_op_num_threads = 1
+        so.log_severity_level = 3
+        providers = ["CPUExecutionProvider"]
+        self.encoder = ort.InferenceSession(str(encoder), so, providers=providers)
+        self.decoder = ort.InferenceSession(str(decoder), so, providers=providers)
+        self.joiner = ort.InferenceSession(str(joiner), so, providers=providers)
+        meta = self.encoder.get_modelmeta().custom_metadata_map
+        try:
+            self.chunk_frames = int(meta["T"])                  # feature frames the encoder reads per call
+            self.chunk_shift = int(meta["decode_chunk_len"])    # ... of which this many are new
+        except KeyError as e:
+            raise ValueError(f"{Path(str(encoder)).name} is not a streaming Kiri ASR encoder (missing {e} in its metadata)")
+        self._enc_inputs = self.encoder.get_inputs()
+        self._enc_outputs = [o.name for o in self.encoder.get_outputs()]
+        self.context_size = int(self.decoder.get_inputs()[0].shape[1])
+        self.tokens = load_tokens(tokens)
+
+    # ---- model calls ------------------------------------------------------------
+    def _initial_states(self) -> Dict[str, np.ndarray]:
+        """The encoder's memory starts as zeros (shapes come from the model file)."""
+        return {i.name: np.zeros([1 if isinstance(d, str) else d for d in i.shape],
+                                 np.int64 if "int64" in i.type else np.float32)
+                for i in self._enc_inputs if i.name != "x"}
+
+    def _decoder_out(self, context: Tuple[int, ...]) -> np.ndarray:
+        return self.decoder.run(None, {"y": np.array([context], np.int64)})[0][0]
+
+    def _joiner_logits(self, enc_frame: np.ndarray, dec: np.ndarray) -> np.ndarray:
+        """enc_frame [D], dec [N, D] -> logits [N, vocab]."""
+        return self.joiner.run(None, {"encoder_out": np.repeat(enc_frame[None], len(dec), 0), "decoder_out": dec})[0]
+
+    # ---- the stream API -----------------------------------------------------------
+    def create_stream(self) -> Stream:
+        return Stream(self)
+
+    def is_ready(self, s: Stream) -> bool:
+        return len(s._frames) >= self.chunk_frames
+
+    def decode_stream(self, s: Stream) -> None:
+        """Run the encoder on one chunk and decode the frames it returns."""
+        x = s._frames[: self.chunk_frames]
+        s._frames = s._frames[self.chunk_shift:]
+        out = self.encoder.run(self._enc_outputs, dict(s.enc_states, x=x[None]))
+        s.enc_states = {name[len("new_"):]: v for name, v in zip(self._enc_outputs[1:], out[1:])}
+        for frame in out[0][0]:
+            self._greedy_step(s, frame)
+
+    def _greedy_step(self, s: Stream, frame: np.ndarray) -> None:
+        (toks, lp), = s.hyps.items()
+        logits = self._joiner_logits(frame, self._decoder_out(toks[-self.context_size:])[None])[0]
+        y = int(logits.argmax())
+        if y != BLANK:
+            s.hyps = {toks + (y,): lp}
+
+    def get_result(self, s: Stream) -> str:
+        toks = s.best()[0][self.context_size:]
+        return "".join(self.tokens[t] for t in toks).replace("▁", " ").strip()

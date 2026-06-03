@@ -19,6 +19,12 @@ venv/
 .coverage
 htmlcov/
 
+# Model files: these belong on Hugging Face, not in git
+*.onnx
+*.pt
+*.npz
+models/
+
 # Editors and OS
 .DS_Store
 .idea/
