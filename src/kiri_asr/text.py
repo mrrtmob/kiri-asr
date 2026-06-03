@@ -27,6 +27,7 @@ def normalize_text(text: str) -> str:
     text = unicodedata.normalize("NFC", text)
     text = text.translate(_ZERO_WIDTH)
     text = "".join(" " if _is_punct_or_symbol(c) else c for c in text)
+    text = "".join(c for c in text if unicodedata.category(c)[0] != "C" or c.isspace())
     text = text.lower()
     return _SPACE_RE.sub(" ", text).strip()
 
