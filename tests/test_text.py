@@ -19,11 +19,12 @@ def test_cer():
         cer("។", "ក")
 
 
-def test_features():
+def test_features_and_resampling():
     """The built-in audio front end: sizes are right and feeding in pieces changes nothing."""
     import numpy as np
 
     from kiri_asr.model.features import OnlineFbank, fbank
+    from kiri_asr.model.resample import Resampler
 
     rng = np.random.default_rng(0)
     x = (rng.standard_normal(16000) * 0.1).astype(np.float32)
@@ -32,3 +33,11 @@ def test_features():
     f = OnlineFbank()
     pieces = np.concatenate([f.feed(x[i:i + 777]) for i in range(0, len(x), 777)] + [f.flush()])
     assert np.allclose(pieces, whole, atol=1e-5)
+
+    t = np.arange(48000) / 48000
+    tone = np.sin(2 * np.pi * 1000 * t).astype(np.float32)                  # 1 kHz at 48 kHz
+    r = Resampler(48000, 16000)
+    y = np.concatenate([r.feed(tone[i:i + 1000]) for i in range(0, len(tone), 1000)] + [r.flush()])
+    assert len(y) == 16000
+    expected = np.sin(2 * np.pi * 1000 * np.arange(16000) / 16000)
+    assert np.abs(y[200:-200] - expected[200:-200]).max() < 1e-2           # still a clean 1 kHz tone
