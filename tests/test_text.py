@@ -17,3 +17,15 @@ def test_cer():
     assert cer("កខគឃ", "កខគ") == 25.0
     with pytest.raises(ValueError):
         cer("។", "ក")
+
+
+def test_features():
+    """The built-in audio front end: sizes are right."""
+    import numpy as np
+
+    from kiri_asr.model.features import fbank
+
+    rng = np.random.default_rng(0)
+    x = (rng.standard_normal(16000) * 0.1).astype(np.float32)
+    whole = fbank(x)
+    assert whole.shape == (100, 80) and np.isfinite(whole).all()          # 1 s -> 100 frames of 80 bands
