@@ -1,4 +1,4 @@
-"""80-dim log-mel filterbank features, numpy only.
+"""Streaming 80-dim log-mel filterbank features, numpy only.
 
 The same recipe as Kaldi's "fbank" with the settings the model was trained on:
 16 kHz, 25 ms Povey window every 10 ms, DC removal, pre-emphasis 0.97, 512-point FFT,
@@ -49,10 +49,35 @@ def _reflect(idx: np.ndarray, n: int) -> np.ndarray:
     return np.clip(idx, 0, n - 1)
 
 
+class OnlineFbank:
+    """Feed 16 kHz samples in pieces; get the feature frames that are final so far."""
+
+    def __init__(self):
+        self._x = np.zeros(0, np.float32)     # all samples of the current utterance
+        self._done = 0                        # frames already returned
+
+    def _compute(self, upto: int) -> np.ndarray:
+        if upto <= self._done:
+            return np.zeros((0, NUM_MEL), np.float32)
+        starts = np.arange(self._done, upto) * SHIFT + SHIFT // 2 - WIN // 2
+        idx = _reflect(starts[:, None] + np.arange(WIN)[None, :], len(self._x))
+        self._done = upto
+        return _frames_to_features(self._x[idx])
+
+    def feed(self, samples: np.ndarray) -> np.ndarray:
+        self._x = np.concatenate([self._x, np.asarray(samples, np.float32)])
+        # frame f reads samples up to f*SHIFT + SHIFT/2 + WIN/2; it is final once they exist
+        ready = (len(self._x) - (SHIFT // 2 + WIN // 2)) // SHIFT + 1
+        return self._compute(max(ready, self._done))
+
+    def flush(self) -> np.ndarray:
+        """The remaining frames, with the end of the signal mirrored."""
+        if len(self._x) == 0:
+            return np.zeros((0, NUM_MEL), np.float32)
+        return self._compute((len(self._x) + SHIFT // 2) // SHIFT)
+
+
 def fbank(samples: np.ndarray) -> np.ndarray:
     """Features of a whole 16 kHz signal at once."""
-    x = np.asarray(samples, np.float32)
-    n = (len(x) + SHIFT // 2) // SHIFT
-    starts = np.arange(n) * SHIFT + SHIFT // 2 - WIN // 2
-    idx = _reflect(starts[:, None] + np.arange(WIN)[None, :], len(x))
-    return _frames_to_features(x[idx])
+    f = OnlineFbank()
+    return np.concatenate([f.feed(samples), f.flush()])

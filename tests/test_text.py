@@ -20,12 +20,15 @@ def test_cer():
 
 
 def test_features():
-    """The built-in audio front end: sizes are right."""
+    """The built-in audio front end: sizes are right and feeding in pieces changes nothing."""
     import numpy as np
 
-    from kiri_asr.model.features import fbank
+    from kiri_asr.model.features import OnlineFbank, fbank
 
     rng = np.random.default_rng(0)
     x = (rng.standard_normal(16000) * 0.1).astype(np.float32)
     whole = fbank(x)
     assert whole.shape == (100, 80) and np.isfinite(whole).all()          # 1 s -> 100 frames of 80 bands
+    f = OnlineFbank()
+    pieces = np.concatenate([f.feed(x[i:i + 777]) for i in range(0, len(x), 777)] + [f.flush()])
+    assert np.allclose(pieces, whole, atol=1e-5)
