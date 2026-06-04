@@ -14,6 +14,7 @@ def main(argv=None) -> int:
                    help="fp32 (default) or int8 (quantised: smaller and faster)")
     t.add_argument("--threads", type=int, default=1)
     t.add_argument("--segments", action="store_true", help="split at pauses and print one line per segment")
+    t.add_argument("--live", action="store_true", help="show the transcript growing as audio is fed")
     t.add_argument("--json", action="store_true", help="one JSON object per file")
     args = p.parse_args(argv)
 
@@ -30,6 +31,11 @@ def main(argv=None) -> int:
     status = 0
     for f in args.files:
         try:
+            if args.live and not args.json:
+                for partial in asr.stream_file(f):
+                    print(f"\r\033[K{partial}", end="", flush=True)
+                print()
+                continue
             r = asr.transcribe(f)
         except Exception as e:  # unreadable file: report and go on to the next
             print(f"kiri-asr: {f}: {e}", file=sys.stderr)

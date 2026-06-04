@@ -70,6 +70,28 @@ for seg in asr.transcribe("lecture.mp3").segments:
     print(f"[{seg.start:6.1f} - {seg.end:6.1f}]  {seg.text}")
 ```
 
+## Command line
+
+```bash
+kiri-asr transcribe --model path/to/model clip.wav
+```
+
+```bash
+kiri-asr transcribe --model path/to/model --live clip.wav
+```
+
+```bash
+kiri-asr transcribe --model path/to/model --json --segments lecture.mp3
+```
+
+| Flag | What it does |
+|---|---|
+| `--live` | print the transcript as it grows |
+| `--segments` | split at pauses, one line per segment |
+| `--json` | one JSON object per file |
+| `--threads N` | CPU threads to use |
+| `--model DIR` | model folder with `*.onnx` and `tokens.txt` |
+
 ## Text helpers
 
 The transcript is plain normalised text: no punctuation, digits as written. To score a
