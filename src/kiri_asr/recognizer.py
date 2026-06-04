@@ -13,6 +13,9 @@ from .text import normalize_text
 PathLike = Union[str, Path]
 
 
+_TAIL_PADDING_S = 0.66  # silence appended at the end so the last chunk is decoded
+
+
 @dataclass
 class ModelFiles:
     encoder: Path
@@ -125,6 +128,8 @@ class Stream:
     def finish(self) -> str:
         """Signal end of audio, flush the decoder and return the final transcript."""
         if not self._finished:
+            sr = self._rate or self._asr.sample_rate
+            self._stream.accept_waveform(sr, np.zeros(int(_TAIL_PADDING_S * sr), dtype=np.float32))
             self._stream.input_finished()
             self._decode()
             self._finished = True
