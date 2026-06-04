@@ -1,0 +1,186 @@
+"""Streaming Khmer ASR: the public API. The recognition engine is in kiri_asr.model."""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional, Union
+
+import numpy as np
+
+from .text import normalize_text
+
+PathLike = Union[str, Path]
+
+
+@dataclass
+class ModelFiles:
+    encoder: Path
+    decoder: Path
+    joiner: Path
+    tokens: Path
+
+
+@dataclass
+class Result:
+    text: str
+    duration: float          # seconds of audio
+    elapsed: float           # seconds spent decoding
+
+    @property
+    def rtf(self) -> float:
+        """Real-time factor: processing time / audio duration."""
+        return self.elapsed / self.duration if self.duration > 0 else float("nan")
+
+
+def find_model_files(model_dir: PathLike, precision: str = "fp32") -> ModelFiles:
+    """Locate encoder/decoder/joiner/tokens in an export directory.
+
+    Accepts both short names (``encoder.int8.onnx``) and long export names
+    (``encoder-epoch-30-avg-5-chunk-16-left-128.int8.onnx``).
+    precision: "fp32" (full precision, the default) or "int8" (quantised: smaller and faster).
+    """
+    if precision not in ("int8", "fp32"):
+        raise ValueError(f"precision must be 'int8' or 'fp32', got {precision!r}")
+    d = Path(model_dir)
+    if not d.is_dir():
+        raise FileNotFoundError(f"Model directory not found: {d}")
+
+    def pick(part: str) -> Path:
+        files = sorted(d.glob(f"{part}*.onnx"))
+        int8 = [f for f in files if f.name.endswith(".int8.onnx")]
+        fp32 = [f for f in files if not f.name.endswith((".int8.onnx", ".fp16.onnx"))]
+        chosen = int8 if precision == "int8" else fp32
+        if not chosen:
+            raise FileNotFoundError(
+                f"No {precision} {part} model in {d} (looked for {part}*"
+                f"{'.int8' if precision == 'int8' else ''}.onnx; found: {[f.name for f in files] or 'nothing'})")
+        if len(chosen) > 1:
+            raise ValueError(f"Several {precision} {part} models in {d}: {[f.name for f in chosen]}. "
+                             f"Keep one, or pass the files explicitly.")
+        return chosen[0]
+
+    tokens = d / "tokens.txt"
+    if not tokens.is_file():
+        raise FileNotFoundError(f"tokens.txt not found in {d}")
+    return ModelFiles(pick("encoder"), pick("decoder"), pick("joiner"), tokens)
+
+
+def _to_mono_float32(samples) -> np.ndarray:
+    a = np.asarray(samples)
+    if a.dtype.kind in "iu":                       # integer PCM -> [-1, 1]
+        a = a.astype(np.float32) / float(np.iinfo(a.dtype).max + 1)
+    else:
+        a = a.astype(np.float32, copy=False)
+    if a.ndim == 2:                                # (frames, channels) -> mono
+        a = a.mean(axis=1)
+    elif a.ndim != 1:
+        raise ValueError(f"Expected 1-D samples or (frames, channels), got shape {a.shape}")
+    return np.ascontiguousarray(a)
+
+
+class Stream:
+    """A live recognition stream. Feed audio as it arrives, read ``text`` any time."""
+
+    def __init__(self, asr: "KiriASR"):
+        self._asr = asr
+        self._rec = asr._recognizer
+        self._stream = self._rec.create_stream()
+        self._fed = 0.0           # seconds of audio received
+        self._rate: Optional[int] = None   # sample rate of this stream's input
+        self._finished = False
+
+    def feed(self, samples, sample_rate: int = 16000) -> str:
+        """Add audio (float in [-1, 1] or integer PCM; mono or (frames, channels)).
+        Any sample rate works, but it must stay the same for the whole stream.
+        Returns the transcript so far."""
+        if self._finished:
+            raise RuntimeError("Stream is finished; create a new one")
+        sample_rate = int(sample_rate)
+        if self._rate is None:
+            self._rate = sample_rate
+        elif sample_rate != self._rate:
+            raise ValueError(f"Sample rate changed within a stream ({self._rate} -> {sample_rate}); "
+                             f"resample first or start a new stream")
+        a = _to_mono_float32(samples)
+        if len(a):
+            self._stream.accept_waveform(sample_rate, a)
+            self._fed += len(a) / sample_rate
+            self._decode()
+        return self.text
+
+    def _decode(self) -> None:
+        while self._rec.is_ready(self._stream):
+            self._rec.decode_stream(self._stream)
+
+    @property
+    def text(self) -> str:
+        """The transcript so far."""
+        return self._rec.get_result(self._stream).strip()
+
+    @property
+    def duration(self) -> float:
+        return self._fed
+
+    def finish(self) -> str:
+        """Signal end of audio, flush the decoder and return the final transcript."""
+        if not self._finished:
+            self._stream.input_finished()
+            self._decode()
+            self._finished = True
+        return self.text
+
+
+class KiriASR:
+    """Khmer streaming speech recogniser.
+
+    >>> asr = KiriASR("path/to/model")         # a folder with *.onnx and tokens.txt
+    >>> asr.transcribe("clip.wav").text
+    """
+
+    sample_rate = 16000
+
+    def __init__(self, model_dir: PathLike, precision: str = "fp32", num_threads: int = 1):
+        """
+        model_dir        folder with encoder/decoder/joiner ``.onnx`` files and ``tokens.txt``
+        precision        "fp32" (default) or "int8" (quantised: smaller and faster, slightly less exact)
+        num_threads      CPU threads for the neural network
+        """
+        from .model import Recognizer
+
+        self.model_dir = Path(model_dir)
+        self.files = find_model_files(self.model_dir, precision)
+        self._recognizer = Recognizer(
+            encoder=self.files.encoder, decoder=self.files.decoder, joiner=self.files.joiner,
+            tokens=self.files.tokens, num_threads=num_threads,
+        )
+
+    def create_stream(self) -> Stream:
+        """A new live stream."""
+        return Stream(self)
+
+    def transcribe(self, audio, sample_rate: Optional[int] = None, chunk_seconds: float = 1.0) -> Result:
+        """Transcribe a file path or an array of samples.
+
+        audio: path to an audio file (anything libsndfile reads: wav, flac, ogg, mp3),
+               or a numpy array of samples together with ``sample_rate``.
+        """
+        samples, sr = self._load(audio, sample_rate)
+        t0 = time.perf_counter()
+        stream = self.create_stream()
+        step = max(1, int(sr * chunk_seconds))
+        for i in range(0, len(samples), step):
+            stream.feed(samples[i:i + step], sr)
+        text = stream.finish()
+        return Result(text=text, duration=len(samples) / sr, elapsed=time.perf_counter() - t0)
+
+    @staticmethod
+    def _load(audio, sample_rate):
+        if isinstance(audio, (str, Path)):
+            import soundfile as sf
+
+            samples, sr = sf.read(str(audio), dtype="float32", always_2d=True)
+            return samples.mean(axis=1), sr
+        if sample_rate is None:
+            raise ValueError("sample_rate is required when passing samples instead of a file path")
+        return _to_mono_float32(audio), int(sample_rate)

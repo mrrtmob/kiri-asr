@@ -25,6 +25,13 @@ htmlcov/
 *.npz
 models/
 
+# Audio used for local testing
+*.wav
+*.flac
+*.mp3
+*.m4a
+*.ogg
+
 # Editors and OS
 .DS_Store
 .idea/
