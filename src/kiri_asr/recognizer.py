@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Union
+from typing import Iterator, Optional, Union
 
 import numpy as np
 
@@ -136,6 +136,8 @@ class KiriASR:
 
     >>> asr = KiriASR("path/to/model")         # a folder with *.onnx and tokens.txt
     >>> asr.transcribe("clip.wav").text
+    >>> for partial in asr.stream_file("clip.wav"):
+    ...     print(partial)
     """
 
     sample_rate = 16000
@@ -173,6 +175,22 @@ class KiriASR:
             stream.feed(samples[i:i + step], sr)
         text = stream.finish()
         return Result(text=text, duration=len(samples) / sr, elapsed=time.perf_counter() - t0)
+
+    def stream_file(self, path: PathLike, chunk_seconds: float = 0.1) -> Iterator[str]:
+        """Feed a file in small pieces, as a microphone would, yielding the
+        transcript each time it changes. The last value is the final transcript."""
+        samples, sr = self._load(path, None)
+        stream = self.create_stream()
+        step = max(1, int(sr * chunk_seconds))
+        last = None
+        for i in range(0, len(samples), step):
+            text = stream.feed(samples[i:i + step], sr)
+            if text != last:
+                last = text
+                yield text
+        text = stream.finish()
+        if text != last:
+            yield text
 
     @staticmethod
     def _load(audio, sample_rate):

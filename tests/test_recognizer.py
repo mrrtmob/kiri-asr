@@ -38,3 +38,4 @@ def test_transcribe_file_and_array(precision):
     assert r.duration > 0 and r.rtf > 0 and isinstance(r.text, str)
     samples, sr = sf.read(WAV, dtype="int16")
     assert asr.transcribe(samples, sample_rate=sr).text == r.text       # integer PCM input
+    assert list(asr.stream_file(WAV))[-1:] in ([r.text], [])            # same final text when streamed

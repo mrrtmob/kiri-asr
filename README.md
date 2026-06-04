@@ -2,7 +2,62 @@
 
 **Real-time Khmer speech recognition that runs on your own machine.**
 
-Early work in progress. The text helpers come first; the recogniser follows.
+Kiri ASR turns Khmer speech into text as it is spoken. It works on a laptop CPU, needs no
+GPU, and works offline.
+
+This is the **community version** of the speech technology behind
+[KiriTTS](https://www.kiritts.com). The **Pro version** lives at
+[kiritts.com](https://www.kiritts.com).
+
+```python
+from kiri_asr import KiriASR
+
+asr = KiriASR("path/to/model")
+print(asr.transcribe("hello.wav").text)
+```
+
+## Install
+
+```bash
+pip install .
+```
+
+Python 3.9 or newer.
+
+## Quick start
+
+### Transcribe a file
+
+```python
+from kiri_asr import KiriASR
+
+asr = KiriASR("path/to/model")          # a folder with *.onnx and tokens.txt
+
+result = asr.transcribe("meeting.wav")   # wav, flac, ogg or mp3, any sample rate
+print(result.text)
+print(f"{result.duration:.1f} s of audio, {result.rtf:.2f}x real time")
+```
+
+### Watch the transcript grow
+
+```python
+for partial in asr.stream_file("meeting.wav"):
+    print(partial)
+```
+
+### Live audio
+
+Feed audio chunks as they arrive from a microphone, a phone call or a websocket.
+
+```python
+stream = asr.create_stream()
+
+for chunk in audio_chunks:               # float32 in [-1, 1] or int16 PCM
+    text_so_far = stream.feed(chunk, sample_rate=16000)
+    print(text_so_far)
+
+final_text = stream.finish()
+```
 
 ## Text helpers
 
@@ -24,6 +79,12 @@ pip install -e '.[dev]'
 
 ```bash
 pytest
+```
+
+The tests that load a model run only when you point them at one:
+
+```bash
+KIRI_ASR_MODEL=path/to/model KIRI_ASR_WAV=clip.wav pytest
 ```
 
 ## License
