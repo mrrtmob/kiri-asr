@@ -24,5 +24,8 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=7"]
 
+[project.scripts]
+kiri-asr = "kiri_asr.cli:main"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/kiri_asr"]
