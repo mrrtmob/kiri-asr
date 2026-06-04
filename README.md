@@ -59,6 +59,17 @@ for chunk in audio_chunks:               # float32 in [-1, 1] or int16 PCM
 final_text = stream.finish()
 ```
 
+### Long recordings
+
+Turn on `endpointing` to split the transcript at pauses and get a timestamp for each part.
+
+```python
+asr = KiriASR("path/to/model", endpointing=True)
+
+for seg in asr.transcribe("lecture.mp3").segments:
+    print(f"[{seg.start:6.1f} - {seg.end:6.1f}]  {seg.text}")
+```
+
 ## Text helpers
 
 The transcript is plain normalised text: no punctuation, digits as written. To score a

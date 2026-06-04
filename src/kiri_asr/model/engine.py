@@ -19,6 +19,7 @@ from .features import NUM_MEL, SAMPLE_RATE, OnlineFbank
 from .resample import Resampler
 
 BLANK = 0                      # token id of "nothing on this frame"
+FRAME_SECONDS = 0.04           # one encoder output frame
 
 
 def load_tokens(path) -> List[str]:
@@ -46,11 +47,12 @@ class Stream:
         self.reset_decoding()
 
     def reset_decoding(self) -> None:
-        """Start with no tokens written."""
+        """Start a new segment. The encoder keeps its memory of the audio so far."""
         # "no token yet" is -1 (the decoder ignores it), followed by one blank: as in training
         ctx = (-1,) * (self._rec.context_size - 1) + (BLANK,)
-        # tokens -> log prob
-        self.hyps: Dict[Tuple[int, ...], float] = {ctx: 0.0}
+        # tokens -> (log prob, trailing blank frames)
+        self.hyps: Dict[Tuple[int, ...], tuple] = {ctx: (0.0, 0)}
+        self.frames_decoded = 0
 
     def accept_waveform(self, sample_rate: int, samples: np.ndarray) -> None:
         x = np.asarray(samples, np.float32)
@@ -72,13 +74,16 @@ class Stream:
         if len(feats):
             self._frames = np.concatenate([self._frames, feats])
 
-    def best(self) -> Tuple[Tuple[int, ...], float]:
+    def best(self) -> Tuple[Tuple[int, ...], tuple]:
         """The most likely hypothesis."""
-        return max(self.hyps.items(), key=lambda kv: kv[1])
+        return max(self.hyps.items(), key=lambda kv: kv[1][0])
 
 
 class Recognizer:
-    def __init__(self, encoder, decoder, joiner, tokens, num_threads: int = 1):
+    def __init__(self, encoder, decoder, joiner, tokens, num_threads: int = 1,
+                 enable_endpoint_detection: bool = False,
+                 rule1_min_trailing_silence: float = 2.4, rule2_min_trailing_silence: float = 1.2,
+                 rule3_min_utterance_length: float = 20.0):
         import onnxruntime as ort
 
         so = ort.SessionOptions()
@@ -99,6 +104,8 @@ class Recognizer:
         self._enc_outputs = [o.name for o in self.encoder.get_outputs()]
         self.context_size = int(self.decoder.get_inputs()[0].shape[1])
         self.tokens = load_tokens(tokens)
+        self.endpointing = bool(enable_endpoint_detection)
+        self.rule1, self.rule2, self.rule3 = rule1_min_trailing_silence, rule2_min_trailing_silence, rule3_min_utterance_length
 
     # ---- model calls ------------------------------------------------------------
     def _initial_states(self) -> Dict[str, np.ndarray]:
@@ -129,14 +136,28 @@ class Recognizer:
         s.enc_states = {name[len("new_"):]: v for name, v in zip(self._enc_outputs[1:], out[1:])}
         for frame in out[0][0]:
             self._greedy_step(s, frame)
+            s.frames_decoded += 1
 
     def _greedy_step(self, s: Stream, frame: np.ndarray) -> None:
-        (toks, lp), = s.hyps.items()
+        (toks, (lp, trailing)), = s.hyps.items()
         logits = self._joiner_logits(frame, self._decoder_out(toks[-self.context_size:])[None])[0]
         y = int(logits.argmax())
-        if y != BLANK:
-            s.hyps = {toks + (y,): lp}
+        s.hyps = {toks: (lp, trailing + 1)} if y == BLANK else {toks + (y,): (lp, 0)}
 
     def get_result(self, s: Stream) -> str:
         toks = s.best()[0][self.context_size:]
         return "".join(self.tokens[t] for t in toks).replace("▁", " ").strip()
+
+    def is_endpoint(self, s: Stream) -> bool:
+        """A pause long enough to end the segment, or a segment that has run too long."""
+        if not self.endpointing:
+            return False
+        toks, (_, trailing) = s.best()
+        silence = trailing * FRAME_SECONDS
+        has_text = len(toks) > self.context_size
+        return (silence >= self.rule1
+                or (has_text and silence >= self.rule2)
+                or s.frames_decoded * FRAME_SECONDS >= self.rule3)
+
+    def reset(self, s: Stream) -> None:
+        s.reset_decoding()

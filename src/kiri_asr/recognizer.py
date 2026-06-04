@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterator, Optional, Union
+from typing import Iterator, List, Optional, Union
 
 import numpy as np
 
@@ -25,10 +25,19 @@ class ModelFiles:
 
 
 @dataclass
+class Segment:
+    """One endpoint-delimited stretch of speech (times in seconds from stream start)."""
+    start: float
+    end: float
+    text: str
+
+
+@dataclass
 class Result:
     text: str
     duration: float          # seconds of audio
     elapsed: float           # seconds spent decoding
+    segments: List[Segment] = field(default_factory=list)
 
     @property
     def rtf(self) -> float:
@@ -89,7 +98,9 @@ class Stream:
         self._asr = asr
         self._rec = asr._recognizer
         self._stream = self._rec.create_stream()
+        self._segments: List[Segment] = []
         self._fed = 0.0           # seconds of audio received
+        self._seg_start = 0.0
         self._rate: Optional[int] = None   # sample rate of this stream's input
         self._finished = False
 
@@ -115,11 +126,32 @@ class Stream:
     def _decode(self) -> None:
         while self._rec.is_ready(self._stream):
             self._rec.decode_stream(self._stream)
+        if self._asr.endpointing and self._rec.is_endpoint(self._stream):
+            self._close_segment()
+
+    def _close_segment(self) -> None:
+        text = self._rec.get_result(self._stream).strip()
+        if text:
+            self._segments.append(Segment(self._seg_start, self._fed, text))
+        self._rec.reset(self._stream)
+        self._seg_start = self._fed
+
+    @property
+    def partial(self) -> str:
+        """Text of the segment currently being spoken."""
+        return "" if self._finished else self._rec.get_result(self._stream).strip()
+
+    @property
+    def segments(self) -> List[Segment]:
+        """Segments closed so far (only grows when endpointing is on, or after finish())."""
+        return list(self._segments)
 
     @property
     def text(self) -> str:
-        """The transcript so far."""
-        return self._rec.get_result(self._stream).strip()
+        parts = [s.text for s in self._segments]
+        if self.partial:
+            parts.append(self.partial)
+        return " ".join(parts)
 
     @property
     def duration(self) -> float:
@@ -131,7 +163,11 @@ class Stream:
             sr = self._rate or self._asr.sample_rate
             self._stream.accept_waveform(sr, np.zeros(int(_TAIL_PADDING_S * sr), dtype=np.float32))
             self._stream.input_finished()
-            self._decode()
+            while self._rec.is_ready(self._stream):
+                self._rec.decode_stream(self._stream)
+            text = self._rec.get_result(self._stream).strip()
+            if text:
+                self._segments.append(Segment(self._seg_start, self._fed, text))
             self._finished = True
         return self.text
 
@@ -147,19 +183,28 @@ class KiriASR:
 
     sample_rate = 16000
 
-    def __init__(self, model_dir: PathLike, precision: str = "fp32", num_threads: int = 1):
+    def __init__(self, model_dir: PathLike, precision: str = "fp32", num_threads: int = 1,
+                 endpointing: bool = False, endpoint_silence: float = 1.2):
         """
         model_dir        folder with encoder/decoder/joiner ``.onnx`` files and ``tokens.txt``
         precision        "fp32" (default) or "int8" (quantised: smaller and faster, slightly less exact)
         num_threads      CPU threads for the neural network
+        endpointing      split the transcript into segments at pauses (useful for long audio
+                         and live microphones); off by default so one file gives one segment
+        endpoint_silence seconds of trailing silence that ends a segment
         """
         from .model import Recognizer
 
         self.model_dir = Path(model_dir)
         self.files = find_model_files(self.model_dir, precision)
+        self.endpointing = endpointing
         self._recognizer = Recognizer(
             encoder=self.files.encoder, decoder=self.files.decoder, joiner=self.files.joiner,
             tokens=self.files.tokens, num_threads=num_threads,
+            enable_endpoint_detection=endpointing,
+            rule1_min_trailing_silence=max(2.4, endpoint_silence),
+            rule2_min_trailing_silence=endpoint_silence,
+            rule3_min_utterance_length=20.0,
         )
 
     def create_stream(self) -> Stream:
@@ -179,7 +224,8 @@ class KiriASR:
         for i in range(0, len(samples), step):
             stream.feed(samples[i:i + step], sr)
         text = stream.finish()
-        return Result(text=text, duration=len(samples) / sr, elapsed=time.perf_counter() - t0)
+        return Result(text=text, duration=len(samples) / sr, elapsed=time.perf_counter() - t0,
+                      segments=stream.segments)
 
     def stream_file(self, path: PathLike, chunk_seconds: float = 0.1) -> Iterator[str]:
         """Feed a file in small pieces, as a microphone would, yielding the

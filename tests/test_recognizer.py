@@ -2,6 +2,7 @@
 KIRI_ASR_WAV (a test clip) are set."""
 import os
 
+import numpy as np
 import pytest
 
 from kiri_asr import KiriASR, find_model_files
@@ -39,3 +40,16 @@ def test_transcribe_file_and_array(precision):
     samples, sr = sf.read(WAV, dtype="int16")
     assert asr.transcribe(samples, sample_rate=sr).text == r.text       # integer PCM input
     assert list(asr.stream_file(WAV))[-1:] in ([r.text], [])            # same final text when streamed
+
+
+@needs_model
+def test_stream_api():
+    asr = KiriASR(MODEL, endpointing=True)
+    s = asr.create_stream()
+    s.feed(np.zeros(8000, dtype=np.float32), 8000)                      # other sample rates are accepted
+    assert s.duration == pytest.approx(1.0)
+    with pytest.raises(ValueError):
+        s.feed(np.zeros(10, dtype=np.float32), 16000)                   # but not a change mid-stream
+    s.finish()
+    with pytest.raises(RuntimeError):
+        s.feed(np.zeros(10, dtype=np.float32))
