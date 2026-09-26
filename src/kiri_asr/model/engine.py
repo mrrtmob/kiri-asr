@@ -86,7 +86,7 @@ class Stream:
 
 class Recognizer:
     def __init__(self, encoder, decoder, joiner, tokens, num_threads: int = 1,
-                 decoding_method: str = "greedy_search",
+                 decoding_method: str = "greedy_search", blank_penalty: float = 0.0,
                  max_active_paths: int = 4,
                  enable_endpoint_detection: bool = False,
                  rule1_min_trailing_silence: float = 2.4, rule2_min_trailing_silence: float = 1.2,
@@ -114,6 +114,7 @@ class Recognizer:
         self.context_size = int(self.decoder.get_inputs()[0].shape[1])
         self.tokens = load_tokens(tokens)
         self.decoding_method = decoding_method
+        self.blank_penalty = float(blank_penalty)
         self.max_active_paths = int(max_active_paths)
         self.endpointing = bool(enable_endpoint_detection)
         self.rule1, self.rule2, self.rule3 = rule1_min_trailing_silence, rule2_min_trailing_silence, rule3_min_utterance_length
@@ -160,6 +161,9 @@ class Recognizer:
     def _greedy_step(self, s: Stream, frame: np.ndarray) -> None:
         (toks, (lp, trailing)), = s.hyps.items()
         logits = self._joiner_logits(frame, self._decoder_out(toks[-self.context_size:])[None])[0]
+        if self.blank_penalty:
+            logits = logits.copy()
+            logits[BLANK] -= self.blank_penalty
         y = int(logits.argmax())
         s.hyps = {toks: (lp, trailing + 1)} if y == BLANK else {toks + (y,): (lp, 0)}
 
@@ -168,6 +172,9 @@ class Recognizer:
         keys = list(s.hyps)
         dec = np.stack([self._decoder_out(k[-self.context_size:]) for k in keys])
         logits = self._joiner_logits(frame, dec)
+        if self.blank_penalty:
+            logits = logits.copy()
+            logits[:, BLANK] -= self.blank_penalty
         scores = _log_softmax(logits) + np.array([s.hyps[k][0] for k in keys], np.float32)[:, None]
         vocab = scores.shape[1]
         flat = scores.ravel()

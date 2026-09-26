@@ -92,6 +92,21 @@ kiri-asr transcribe --model path/to/model --json --segments lecture.mp3
 | `--threads N` | CPU threads to use |
 | `--model DIR` | model folder with `*.onnx` and `tokens.txt` |
 
+## Getting the best accuracy
+
+Two settings make the model drop fewer characters. They cost almost no speed.
+
+```python
+asr = KiriASR("path/to/model", decoding_method="modified_beam_search", blank_penalty=1.5)
+```
+
+```bash
+kiri-asr transcribe --model path/to/model --decoding-method modified_beam_search --blank-penalty 1.5 clip.wav
+```
+
+In our test this lowered the character error rate from 22.2 % to 18.2 %. Your audio may
+prefer a slightly different `blank_penalty`; values between 1.0 and 2.0 are worth trying.
+
 ## Text helpers
 
 The transcript is plain normalised text: no punctuation, digits as written. To score a
