@@ -184,11 +184,13 @@ class KiriASR:
     sample_rate = 16000
 
     def __init__(self, model_dir: PathLike, precision: str = "fp32", num_threads: int = 1,
+                 decoding_method: str = "greedy_search",
                  endpointing: bool = False, endpoint_silence: float = 1.2):
         """
         model_dir        folder with encoder/decoder/joiner ``.onnx`` files and ``tokens.txt``
         precision        "fp32" (default) or "int8" (quantised: smaller and faster, slightly less exact)
         num_threads      CPU threads for the neural network
+        decoding_method  "greedy_search" or "modified_beam_search"
         endpointing      split the transcript into segments at pauses (useful for long audio
                          and live microphones); off by default so one file gives one segment
         endpoint_silence seconds of trailing silence that ends a segment
@@ -198,9 +200,11 @@ class KiriASR:
         self.model_dir = Path(model_dir)
         self.files = find_model_files(self.model_dir, precision)
         self.endpointing = endpointing
+        self.decoding_method = decoding_method
         self._recognizer = Recognizer(
             encoder=self.files.encoder, decoder=self.files.decoder, joiner=self.files.joiner,
             tokens=self.files.tokens, num_threads=num_threads,
+            decoding_method=decoding_method,
             enable_endpoint_detection=endpointing,
             rule1_min_trailing_silence=max(2.4, endpoint_silence),
             rule2_min_trailing_silence=endpoint_silence,

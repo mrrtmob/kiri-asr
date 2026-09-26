@@ -22,6 +22,11 @@ BLANK = 0                      # token id of "nothing on this frame"
 FRAME_SECONDS = 0.04           # one encoder output frame
 
 
+def _log_softmax(z: np.ndarray) -> np.ndarray:
+    z = z - z.max(axis=-1, keepdims=True)
+    return z - np.log(np.exp(z).sum(axis=-1, keepdims=True))
+
+
 def load_tokens(path) -> List[str]:
     table: Dict[int, str] = {}
     with open(path, encoding="utf-8") as f:
@@ -81,11 +86,15 @@ class Stream:
 
 class Recognizer:
     def __init__(self, encoder, decoder, joiner, tokens, num_threads: int = 1,
+                 decoding_method: str = "greedy_search",
+                 max_active_paths: int = 4,
                  enable_endpoint_detection: bool = False,
                  rule1_min_trailing_silence: float = 2.4, rule2_min_trailing_silence: float = 1.2,
                  rule3_min_utterance_length: float = 20.0):
         import onnxruntime as ort
 
+        if decoding_method not in ("greedy_search", "modified_beam_search"):
+            raise ValueError(f"decoding_method must be 'greedy_search' or 'modified_beam_search', got {decoding_method!r}")
         so = ort.SessionOptions()
         so.intra_op_num_threads = max(1, int(num_threads))
         so.inter_op_num_threads = 1
@@ -104,6 +113,8 @@ class Recognizer:
         self._enc_outputs = [o.name for o in self.encoder.get_outputs()]
         self.context_size = int(self.decoder.get_inputs()[0].shape[1])
         self.tokens = load_tokens(tokens)
+        self.decoding_method = decoding_method
+        self.max_active_paths = int(max_active_paths)
         self.endpointing = bool(enable_endpoint_detection)
         self.rule1, self.rule2, self.rule3 = rule1_min_trailing_silence, rule2_min_trailing_silence, rule3_min_utterance_length
 
@@ -134,8 +145,9 @@ class Recognizer:
         s._frames = s._frames[self.chunk_shift:]
         out = self.encoder.run(self._enc_outputs, dict(s.enc_states, x=x[None]))
         s.enc_states = {name[len("new_"):]: v for name, v in zip(self._enc_outputs[1:], out[1:])}
+        step = self._greedy_step if self.decoding_method == "greedy_search" else self._beam_step
         for frame in out[0][0]:
-            self._greedy_step(s, frame)
+            step(s, frame)
             s.frames_decoded += 1
 
     def _greedy_step(self, s: Stream, frame: np.ndarray) -> None:
@@ -143,6 +155,29 @@ class Recognizer:
         logits = self._joiner_logits(frame, self._decoder_out(toks[-self.context_size:])[None])[0]
         y = int(logits.argmax())
         s.hyps = {toks: (lp, trailing + 1)} if y == BLANK else {toks + (y,): (lp, 0)}
+
+    def _beam_step(self, s: Stream, frame: np.ndarray) -> None:
+        """Keep the best few hypotheses; each may add at most one token per frame."""
+        keys = list(s.hyps)
+        dec = np.stack([self._decoder_out(k[-self.context_size:]) for k in keys])
+        logits = self._joiner_logits(frame, dec)
+        scores = _log_softmax(logits) + np.array([s.hyps[k][0] for k in keys], np.float32)[:, None]
+        vocab = scores.shape[1]
+        flat = scores.ravel()
+        n = min(self.max_active_paths, flat.size)
+        top = np.argpartition(-flat, n - 1)[:n]
+        new: Dict[Tuple[int, ...], tuple] = {}
+        for i in top:
+            h, y = divmod(int(i), vocab)
+            k = keys[h]
+            lp = float(scores[h, y])
+            if y == BLANK:
+                nk, trailing = k, s.hyps[k][1] + 1
+            else:
+                nk, trailing = k + (y,), 0
+            old = new.get(nk)
+            new[nk] = (lp, trailing) if old is None else (float(np.logaddexp(old[0], lp)), min(old[1], trailing))
+        s.hyps = new
 
     def get_result(self, s: Stream) -> str:
         toks = s.best()[0][self.context_size:]
