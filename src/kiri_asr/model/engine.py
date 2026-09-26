@@ -117,6 +117,7 @@ class Recognizer:
         self.max_active_paths = int(max_active_paths)
         self.endpointing = bool(enable_endpoint_detection)
         self.rule1, self.rule2, self.rule3 = rule1_min_trailing_silence, rule2_min_trailing_silence, rule3_min_utterance_length
+        self._dec_cache: Dict[Tuple[int, ...], np.ndarray] = {}
 
     # ---- model calls ------------------------------------------------------------
     def _initial_states(self) -> Dict[str, np.ndarray]:
@@ -126,7 +127,13 @@ class Recognizer:
                 for i in self._enc_inputs if i.name != "x"}
 
     def _decoder_out(self, context: Tuple[int, ...]) -> np.ndarray:
-        return self.decoder.run(None, {"y": np.array([context], np.int64)})[0][0]
+        v = self._dec_cache.get(context)
+        if v is None:
+            v = self.decoder.run(None, {"y": np.array([context], np.int64)})[0][0]
+            if len(self._dec_cache) > 20000:
+                self._dec_cache.clear()
+            self._dec_cache[context] = v
+        return v
 
     def _joiner_logits(self, enc_frame: np.ndarray, dec: np.ndarray) -> np.ndarray:
         """enc_frame [D], dec [N, D] -> logits [N, vocab]."""
