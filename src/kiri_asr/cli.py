@@ -16,6 +16,7 @@ def main(argv=None) -> int:
     t.add_argument("--decoding-method", choices=["greedy_search", "modified_beam_search"], default="greedy_search")
     t.add_argument("--blank-penalty", type=float, default=0.0,
                    help="0 = off; 1.5 with modified_beam_search drops fewer characters")
+    t.add_argument("--provider", default="cpu", help="onnxruntime provider: cpu, cuda, coreml")
     t.add_argument("--segments", action="store_true", help="split at pauses and print one line per segment")
     t.add_argument("--live", action="store_true", help="show the transcript growing as audio is fed")
     t.add_argument("--json", action="store_true", help="one JSON object per file")
@@ -25,7 +26,7 @@ def main(argv=None) -> int:
 
     kwargs = dict(precision=args.precision, num_threads=args.threads, decoding_method=args.decoding_method,
                   blank_penalty=args.blank_penalty,
-                  endpointing=args.segments)
+                  provider=args.provider, endpointing=args.segments)
     try:
         asr = KiriASR(args.model, **kwargs)
     except (FileNotFoundError, ValueError) as e:

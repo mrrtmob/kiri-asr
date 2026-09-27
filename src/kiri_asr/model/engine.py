@@ -21,6 +21,8 @@ from .resample import Resampler
 BLANK = 0                      # token id of "nothing on this frame"
 FRAME_SECONDS = 0.04           # one encoder output frame
 
+_PROVIDERS = {"cpu": "CPUExecutionProvider", "cuda": "CUDAExecutionProvider", "coreml": "CoreMLExecutionProvider"}
+
 
 def _log_softmax(z: np.ndarray) -> np.ndarray:
     z = z - z.max(axis=-1, keepdims=True)
@@ -87,7 +89,7 @@ class Stream:
 class Recognizer:
     def __init__(self, encoder, decoder, joiner, tokens, num_threads: int = 1,
                  decoding_method: str = "greedy_search", blank_penalty: float = 0.0,
-                 max_active_paths: int = 4,
+                 max_active_paths: int = 4, provider: str = "cpu",
                  enable_endpoint_detection: bool = False,
                  rule1_min_trailing_silence: float = 2.4, rule2_min_trailing_silence: float = 1.2,
                  rule3_min_utterance_length: float = 20.0):
@@ -95,11 +97,13 @@ class Recognizer:
 
         if decoding_method not in ("greedy_search", "modified_beam_search"):
             raise ValueError(f"decoding_method must be 'greedy_search' or 'modified_beam_search', got {decoding_method!r}")
+        if provider not in _PROVIDERS:
+            raise ValueError(f"provider must be one of {sorted(_PROVIDERS)}, got {provider!r}")
         so = ort.SessionOptions()
         so.intra_op_num_threads = max(1, int(num_threads))
         so.inter_op_num_threads = 1
         so.log_severity_level = 3
-        providers = ["CPUExecutionProvider"]
+        providers = [_PROVIDERS[provider]] + (["CPUExecutionProvider"] if provider != "cpu" else [])
         self.encoder = ort.InferenceSession(str(encoder), so, providers=providers)
         self.decoder = ort.InferenceSession(str(decoder), so, providers=providers)
         self.joiner = ort.InferenceSession(str(joiner), so, providers=providers)
