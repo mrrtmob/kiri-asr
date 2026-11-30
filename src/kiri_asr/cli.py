@@ -22,7 +22,23 @@ def main(argv=None) -> int:
     t.add_argument("--segments", action="store_true", help="split at pauses and print one line per segment")
     t.add_argument("--live", action="store_true", help="show the transcript growing as audio is fed")
     t.add_argument("--json", action="store_true", help="one JSON object per file")
+    u = sub.add_parser("ui", help="local web page to test with file upload and the microphone")
+    usrc = u.add_mutually_exclusive_group(required=True)
+    usrc.add_argument("--model", help="model folder (*.onnx and tokens.txt)")
+    usrc.add_argument("--hub", help="Hugging Face repo id to download the model from")
+    u.add_argument("--precision", choices=["fp32", "int8"], default="fp32",
+                   help="fp32 (default) or int8 (quantised: smaller and faster)")
+    u.add_argument("--threads", type=int, default=2)
+    u.add_argument("--decoding-method", choices=["greedy_search", "modified_beam_search"], default="greedy_search")
+    u.add_argument("--blank-penalty", type=float, default=0.0,
+                   help="0 = off; 1.5 with modified_beam_search drops fewer characters")
+    u.add_argument("--provider", default="cpu")
+    u.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to reach it from other devices")
+    u.add_argument("--port", type=int, default=8790)
+    u.add_argument("--no-browser", action="store_true", help="do not open the page automatically")
     args = p.parse_args(argv)
+    if args.command == "ui":
+        args.segments = True   # split at pauses so long microphone sessions stay accurate
 
     from .recognizer import KiriASR, download_model
 
@@ -34,6 +50,21 @@ def main(argv=None) -> int:
     except (FileNotFoundError, ValueError, ImportError) as e:
         print(f"kiri-asr: {e}", file=sys.stderr)
         return 2
+
+    if args.command == "ui":
+        from pathlib import Path
+        from .ui import serve
+        try:
+            serve(asr, host=args.host, port=args.port, open_browser=not args.no_browser,
+                  model_name=f"{Path(args.model).name if args.model else args.hub} · {args.precision}"
+                             + (" · beam" if args.decoding_method == "modified_beam_search" else "")
+                             + (f" · blank penalty {args.blank_penalty:g}" if args.blank_penalty else ""))
+        except ImportError as e:
+            print(f"kiri-asr: {e}", file=sys.stderr)
+            return 2
+        except KeyboardInterrupt:
+            pass
+        return 0
 
     status = 0
     for f in args.files:

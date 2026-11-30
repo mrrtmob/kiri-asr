@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="km">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kiri ASR test</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Khmer:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #f6f4ef; --card: #ffffff; --ink: #1c1b19; --muted: #6f6a60; --line: #e2ded4;
+    --accent: #0f6b5c; --accent-ink: #ffffff; --live: #c0392b; --pending: #9a958a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151614; --card: #1f201d; --ink: #ecebe6; --muted: #9c988d; --line: #33342f;
+            --accent: #4fc3ad; --accent-ink: #0d1a17; --live: #ff6b5b; --pending: #7d796f; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 16px/1.5 "Noto Sans Khmer", system-ui, -apple-system, sans-serif; }
+  main { max-width: 780px; margin: 0 auto; padding: 28px 16px 48px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 22px; margin: 0; letter-spacing: -0.01em; }
+  #model { color: var(--muted); font-size: 13px; }
+  .tabs { display: flex; gap: 4px; margin: 22px 0 0; border-bottom: 1px solid var(--line); }
+  .tab { border: 0; background: none; color: var(--muted); font: inherit; padding: 10px 14px;
+         cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  .tab[aria-selected="true"] { color: var(--ink); border-color: var(--accent); font-weight: 600; }
+  .panel { background: var(--card); border: 1px solid var(--line); border-top: 0;
+           border-radius: 0 0 12px 12px; padding: 20px; }
+  .drop { border: 1.5px dashed var(--line); border-radius: 10px; padding: 28px 16px; text-align: center;
+          color: var(--muted); cursor: pointer; transition: border-color .15s, background .15s; }
+  .drop.over, .drop:hover { border-color: var(--accent); }
+  .drop strong { color: var(--ink); }
+  audio { width: 100%; margin-top: 14px; }
+  .row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  button.main { border: 0; border-radius: 999px; padding: 12px 22px; font: inherit; font-weight: 600;
+                background: var(--accent); color: var(--accent-ink); cursor: pointer; min-height: 44px; }
+  button.main.rec { background: var(--live); color: #fff; }
+  button.main:disabled { opacity: .5; cursor: default; }
+  canvas { flex: 1; min-width: 160px; height: 44px; }
+  .status { color: var(--muted); font-size: 14px; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--live);
+         margin-right: 6px; animation: pulse 1.1s infinite; }
+  @keyframes pulse { 50% { opacity: .25; } }
+  .out { margin-top: 20px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+  .out h2 { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--muted);
+            text-transform: uppercase; letter-spacing: .06em; display: flex; justify-content: space-between; }
+  #text { font-size: 21px; line-height: 1.9; min-height: 76px; word-break: break-word; }
+  #text .tail { color: var(--pending); }
+  #text:empty::before { content: "Transcript appears here"; color: var(--pending); font-size: 16px; }
+  .meta { display: flex; gap: 22px; flex-wrap: wrap; margin-top: 14px; padding-top: 12px;
+          border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+  .meta b { color: var(--ink); font-weight: 600; }
+  .link { border: 0; background: none; color: var(--accent); font: inherit; font-size: 13px; cursor: pointer; padding: 0;
+          text-transform: none; letter-spacing: 0; }
+  ol#segs { margin: 14px 0 0; padding: 0; list-style: none; font-size: 15px; }
+  ol#segs li { display: flex; gap: 12px; padding: 5px 0; }
+  ol#segs time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 13px; padding-top: 3px; }
+  #err { color: var(--live); margin-top: 12px; font-size: 14px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Kiri ASR</h1>
+    <span id="model"></span>
+  </header>
+
+  <div class="tabs" role="tablist">
+    <button class="tab" role="tab" id="tab-upload" aria-selected="true">Upload a file</button>
+    <button class="tab" role="tab" id="tab-mic" aria-selected="false">Realtime microphone</button>
+  </div>
+
+  <section class="panel" id="panel-upload">
+    <div class="drop" id="drop" tabindex="0">
+      <strong>Drop an audio file here</strong> or click to choose<br>
+      <small>wav, mp3, m4a, flac, ogg &mdash; anything this browser can play</small>
+    </div>
+    <input type="file" id="file" accept="audio/*,video/*" hidden>
+    <audio id="player" controls hidden></audio>
+  </section>
+
+  <section class="panel" id="panel-mic" hidden>
+    <div class="row">
+      <button class="main" id="micbtn">Start listening</button>
+      <canvas id="meter" width="600" height="88"></canvas>
+    </div>
+  </section>
+
+  <div id="err" role="alert"></div>
+
+  <section class="out">
+    <h2><span id="state" class="status">Ready</span><button class="link" id="copy">Copy text</button></h2>
+    <div id="text" lang="km"></div>
+    <ol id="segs"></ol>
+    <div class="meta">
+      <span>Audio <b id="m-dur">&ndash;</b></span>
+      <span>Speed <b id="m-rtf">&ndash;</b></span>
+      <span>Characters <b id="m-chars">&ndash;</b></span>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const RATE = 16000;
+let ws = null, busy = false;
+
+fetch("/info").then(r => r.json()).then(i => {
+  $("model").textContent = [i.model, i.precision].filter(Boolean).join(" · ");
+}).catch(() => {});
+
+function fmt(s) { const m = Math.floor(s / 60); return m + ":" + (s - m * 60).toFixed(1).padStart(4, "0"); }
+function setState(html) { $("state").innerHTML = html; }
+function fail(msg) { $("err").textContent = msg; setState("Ready"); busy = false; }
+
+function show(msg) {
+  const done = msg.type === "final";
+  const segs = msg.segments || [];
+  const closed = segs.map(s => s.text).join(" ");
+  const tail = msg.text.slice(closed.length);
+  const t = $("text"); t.textContent = "";
+  t.append(closed);
+  if (tail) { const sp = document.createElement("span"); sp.textContent = tail; if (!done) sp.className = "tail"; t.append(sp); }
+  $("m-dur").textContent = fmt(msg.duration);
+  $("m-chars").textContent = msg.text.replace(/\s/g, "").length;
+  const ol = $("segs"); ol.textContent = "";
+  if (segs.length > 1) for (const s of segs) {
+    const li = document.createElement("li"), tm = document.createElement("time"), sp = document.createElement("span");
+    tm.textContent = fmt(s.start) + " – " + fmt(s.end); sp.textContent = s.text; li.append(tm, sp); ol.append(li);
+  }
+  if (done) {
+    $("m-rtf").textContent = msg.rtf ? (1 / msg.rtf).toFixed(0) + "× real time" : "–";
+    setState("Done"); busy = false;
+  }
+}
+
+function connect(sampleRate) {
+  return new Promise((resolve, reject) => {
+    const s = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+    s.binaryType = "arraybuffer";
+    s.onopen = () => {
+      s.send(JSON.stringify({ type: "start", sample_rate: sampleRate })); resolve(s);
+    };
+    s.onerror = () => reject(new Error("Cannot reach the server. Is `kiri-asr ui` still running?"));
+    s.onmessage = e => {
+      const m = JSON.parse(e.data);
+      show(m); if (m.type === "final") s.close();
+    };
+  });
+}
+
+function reset() {
+  $("err").textContent = ""; $("text").textContent = ""; $("segs").textContent = "";
+  for (const k of ["m-dur", "m-rtf", "m-chars"]) $(k).textContent = "–";
+}
+
+/* ---------- upload ---------- */
+async function handleFile(file) {
+  if (!file || busy) return;
+  if (micOn) await stopMic();
+  busy = true; reset(); setState("Reading audio…");
+  $("player").src = URL.createObjectURL(file); $("player").hidden = false;
+  let pcm;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const ctx = new AC();
+    const decoded = await ctx.decodeAudioData(await file.arrayBuffer());
+    ctx.close();
+    const off = new OfflineAudioContext(1, Math.ceil(decoded.duration * RATE), RATE);
+    const src = off.createBufferSource(); src.buffer = decoded; src.connect(off.destination); src.start();
+    pcm = (await off.startRendering()).getChannelData(0);
+  } catch (e) { return fail("This browser could not decode that file. Try wav or mp3."); }
+  try {
+    ws = await connect(RATE);
+    setState("Transcribing…");
+    const step = RATE / 2;                       // half-second pieces so the text visibly streams
+    for (let i = 0; i < pcm.length; i += step) {
+      ws.send(pcm.slice(i, i + step));
+      if (ws.bufferedAmount > 4e6) await new Promise(r => setTimeout(r, 30));
+    }
+    ws.send(JSON.stringify({ type: "stop" }));
+  } catch (e) { fail(e.message); }
+}
+const drop = $("drop");
+drop.onclick = () => $("file").click();
+drop.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("file").click(); } };
+$("file").onchange = e => { handleFile(e.target.files[0]); e.target.value = ""; };
+drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); handleFile(e.dataTransfer.files[0]); };
+
+/* ---------- microphone ---------- */
+let micOn = false, actx = null, media = null, node = null, srcNode = null, sink = null, level = 0, raf = 0, lastChunk = 0, quiet = 0, watch = 0;
+const WORKLET = `
+class Tap extends AudioWorkletProcessor {
+  constructor() { super(); this.buf = new Float32Array(Math.round(sampleRate / 10)); this.n = 0; }
+  process(inputs) {
+    const ch = inputs[0][0];
+    if (ch) for (let i = 0; i < ch.length; i++) {
+      this.buf[this.n++] = ch[i];
+      if (this.n === this.buf.length) { this.port.postMessage(this.buf.slice()); this.n = 0; }
+    }
+    return true;
+  }
+}
+registerProcessor("tap", Tap);`;
+
+function drawMeter() {
+  const c = $("meter"), g = c.getContext("2d"), w = c.width, h = c.height;
+  const img = g.getImageData(2, 0, w - 2, h); g.clearRect(0, 0, w, h); g.putImageData(img, 0, 0);
+  const db = 20 * Math.log10(level + 1e-6);              // -60 dB .. 0 dB across the height
+  const bar = Math.max(2, Math.min(h, (db + 60) / 60 * h));
+  g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--accent");
+  g.fillRect(w - 2, (h - bar) / 2, 2, bar);
+  raf = requestAnimationFrame(drawMeter);
+}
+
+async function startMic() {
+  if (busy) return;
+  reset(); $("micbtn").disabled = true;
+  try {
+    media = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true } });
+  } catch (e) { $("micbtn").disabled = false; return fail("Microphone access was refused. Allow it for this page and try again."); }
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    try { actx = new AC({ sampleRate: RATE }); } catch (e) { actx = new AC(); }
+    await actx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" })));
+    ws = await connect(actx.sampleRate);
+    node = new AudioWorkletNode(actx, "tap");
+    node.port.onmessage = e => {
+      const a = e.data; let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * a[i];
+      level = Math.sqrt(s / a.length);
+      lastChunk = performance.now();
+      quiet = level < 0.003 ? quiet + 1 : 0;
+      if (ws && ws.readyState === 1) ws.send(a);
+    };
+    // Keep every node referenced and pulled by the output, otherwise the browser may
+    // garbage-collect the source or stop calling the worklet after a few seconds.
+    srcNode = actx.createMediaStreamSource(media);
+    sink = actx.createGain(); sink.gain.value = 0;
+    srcNode.connect(node); node.connect(sink); sink.connect(actx.destination);
+    if (actx.state !== "running") await actx.resume();
+    media.getAudioTracks()[0].onended = () => { $("err").textContent = "The microphone was disconnected."; stopMic(); };
+    lastChunk = performance.now(); quiet = 0;
+    watch = setInterval(() => {
+      if (!micOn) return;
+      if (actx.state !== "running") actx.resume();
+      const idle = performance.now() - lastChunk;
+      $("err").textContent = idle > 1500 ? "No audio is arriving from the microphone. Press Stop and start again."
+        : quiet > 40 ? "The microphone is sending silence. Check the input device and its level in System Settings → Sound."
+        : "";
+    }, 500);
+  } catch (e) { media.getTracks().forEach(t => t.stop()); $("micbtn").disabled = false; return fail(e.message); }
+  micOn = busy = true;
+  $("micbtn").disabled = false; $("micbtn").textContent = "Stop"; $("micbtn").classList.add("rec");
+  setState('<span class="dot"></span>Listening');
+  drawMeter();
+}
+
+async function stopMic() {
+  if (!micOn) return;
+  micOn = false; cancelAnimationFrame(raf); clearInterval(watch);
+  if (srcNode) srcNode.disconnect();
+  if (node) { node.port.onmessage = null; node.disconnect(); }
+  if (media) media.getTracks().forEach(t => t.stop());
+  if (actx) await actx.close();
+  $("micbtn").textContent = "Start listening"; $("micbtn").classList.remove("rec");
+  setState("Finishing…");
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "stop" })); else busy = false;
+}
+$("micbtn").onclick = () => micOn ? stopMic() : startMic();
+
+/* ---------- tabs, copy ---------- */
+function tab(which) {
+  for (const k of ["upload", "mic"]) {
+    $("tab-" + k).setAttribute("aria-selected", k === which);
+    $("panel-" + k).hidden = k !== which;
+  }
+}
+$("tab-upload").onclick = () => tab("upload");
+$("tab-mic").onclick = () => tab("mic");
+$("copy").onclick = async () => {
+  await navigator.clipboard.writeText($("text").textContent);
+  $("copy").textContent = "Copied"; setTimeout(() => $("copy").textContent = "Copy text", 1200);
+};
+</script>
+</body>
+</html>
