@@ -22,7 +22,11 @@ print(asr.transcribe("hello.wav").text)
 pip install .
 ```
 
-Python 3.9 or newer.
+Python 3.9 or newer. To get the browser test page as well:
+
+```bash
+pip install '.[ui]'
+```
 
 ## Quick start
 
@@ -93,6 +97,19 @@ kiri-asr transcribe --model path/to/model --json --segments lecture.mp3
 | `--model DIR` | model folder with `*.onnx` and `tokens.txt` |
 | `--hub user/repo` | download the model from a Hugging Face repo instead |
 
+## Try it in the browser
+
+```bash
+kiri-asr ui --model path/to/model
+```
+
+This opens `http://localhost:8790` with two tabs: **upload a file**, or **speak into the
+microphone** and watch the words appear.
+
+`--port` changes the port and `--no-browser` stops it opening a window. `--host 0.0.0.0`
+makes the page reachable from other devices, but browsers only allow the microphone on
+`localhost` or over HTTPS.
+
 ## Getting the best accuracy
 
 Two settings make the model drop fewer characters. They cost almost no speed.
@@ -123,7 +140,7 @@ cer(reference, hypothesis)              # character error rate in percent, space
 ## Development
 
 ```bash
-pip install -e '.[dev]'
+pip install -e '.[dev,ui]'
 ```
 
 ```bash
