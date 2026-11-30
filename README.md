@@ -91,6 +91,7 @@ kiri-asr transcribe --model path/to/model --json --segments lecture.mp3
 | `--json` | one JSON object per file |
 | `--threads N` | CPU threads to use |
 | `--model DIR` | model folder with `*.onnx` and `tokens.txt` |
+| `--hub user/repo` | download the model from a Hugging Face repo instead |
 
 ## Getting the best accuracy
 

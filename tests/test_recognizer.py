@@ -29,6 +29,17 @@ def test_find_model_files(tmp_path):
         find_model_files(tmp_path)
 
 
+def test_missing_hub_repo_is_a_clear_error(monkeypatch):
+    import huggingface_hub
+    import kiri_asr.recognizer as rec
+
+    def boom(*a, **k):
+        raise RuntimeError("404 repo not found")
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", boom)
+    with pytest.raises(FileNotFoundError, match="Could not download the model 'nobody/nothing'"):
+        rec.download_model("nobody/nothing")
+
+
 @needs_model
 @pytest.mark.parametrize("precision", ["int8", "fp32"])
 def test_transcribe_file_and_array(precision):

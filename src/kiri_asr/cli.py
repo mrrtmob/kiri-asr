@@ -9,7 +9,9 @@ def main(argv=None) -> int:
     sub = p.add_subparsers(dest="command", required=True)
     t = sub.add_parser("transcribe", help="transcribe audio files")
     t.add_argument("files", nargs="+", help="audio files (wav, flac, ogg, mp3)")
-    t.add_argument("--model", required=True, help="model folder (*.onnx and tokens.txt)")
+    src = t.add_mutually_exclusive_group(required=True)
+    src.add_argument("--model", help="model folder (*.onnx and tokens.txt)")
+    src.add_argument("--hub", help="Hugging Face repo id to download the model from")
     t.add_argument("--precision", choices=["fp32", "int8"], default="fp32",
                    help="fp32 (default) or int8 (quantised: smaller and faster)")
     t.add_argument("--threads", type=int, default=1)
@@ -22,14 +24,14 @@ def main(argv=None) -> int:
     t.add_argument("--json", action="store_true", help="one JSON object per file")
     args = p.parse_args(argv)
 
-    from .recognizer import KiriASR
+    from .recognizer import KiriASR, download_model
 
     kwargs = dict(precision=args.precision, num_threads=args.threads, decoding_method=args.decoding_method,
                   blank_penalty=args.blank_penalty,
                   provider=args.provider, endpointing=args.segments)
     try:
-        asr = KiriASR(args.model, **kwargs)
-    except (FileNotFoundError, ValueError) as e:
+        asr = KiriASR(args.model or download_model(args.hub, args.precision), **kwargs)
+    except (FileNotFoundError, ValueError, ImportError) as e:
         print(f"kiri-asr: {e}", file=sys.stderr)
         return 2
 

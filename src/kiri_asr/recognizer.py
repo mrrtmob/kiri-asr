@@ -45,6 +45,23 @@ class Result:
         return self.elapsed / self.duration if self.duration > 0 else float("nan")
 
 
+def download_model(repo_id: str, precision: str = "fp32", revision: Optional[str] = None) -> Path:
+    """Fetch a model folder from the Hugging Face Hub (cached after the first time) and return its path."""
+    try:
+        from huggingface_hub import snapshot_download
+    except ImportError as e:
+        raise ImportError("Downloading a model needs huggingface_hub: pip install 'kiri-asr[hub]'") from e
+    # fetch only the files for the chosen precision
+    allow = ["*.int8.onnx" if precision == "int8" else "*.onnx", "tokens.txt", "bpe.model"]
+    ignore = None if precision == "int8" else ["*.int8.onnx", "*.fp16.onnx"]
+    try:
+        return Path(snapshot_download(repo_id, revision=revision, allow_patterns=allow, ignore_patterns=ignore))
+    except Exception as e:
+        raise FileNotFoundError(
+            f"Could not download the model '{repo_id}' from the Hugging Face Hub ({type(e).__name__}: "
+            f"{str(e)[:200]}). Check the repo name and your connection, or pass a local model folder.") from e
+
+
 def find_model_files(model_dir: PathLike, precision: str = "fp32") -> ModelFiles:
     """Locate encoder/decoder/joiner/tokens in an export directory.
 
@@ -215,6 +232,11 @@ class KiriASR:
             rule2_min_trailing_silence=endpoint_silence,
             rule3_min_utterance_length=20.0,
         )
+
+    @classmethod
+    def from_pretrained(cls, repo_id: str, revision: Optional[str] = None, **kwargs) -> "KiriASR":
+        """Load a model folder from a Hugging Face Hub repo."""
+        return cls(download_model(repo_id, kwargs.get("precision", "fp32"), revision), **kwargs)
 
     def create_stream(self) -> Stream:
         """A new live stream."""
