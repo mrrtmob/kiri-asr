@@ -37,7 +37,7 @@ def create_app(asr, model_name: str = ""):
     @app.websocket("/ws")
     async def ws(sock: WebSocket):
         await sock.accept()
-        stream, rate, busy, last = None, 16000, 0.0, None
+        stream, rate, busy, last, sent_at = None, 16000, 0.0, None, 0.0
 
         async def send(kind, **extra):
             await sock.send_text(json.dumps(dict(
@@ -54,7 +54,7 @@ def create_app(asr, model_name: str = ""):
                     cmd = json.loads(msg["text"])
                     if cmd.get("type") == "start":
                         stream = asr.create_stream()
-                        busy, last = 0.0, None
+                        busy, last, sent_at = 0.0, None, 0.0
                         rate = int(cmd.get("sample_rate") or 16000)
                     elif cmd.get("type") == "stop" and stream is not None:
                         t0 = time.perf_counter()
@@ -69,8 +69,9 @@ def create_app(asr, model_name: str = ""):
                     async with lock:
                         text = await asyncio.to_thread(stream.feed, chunk, rate)
                     busy += time.perf_counter() - t0
-                    if text != last:
-                        last = text
+                    # also tick every half second of audio so the page shows audio is arriving
+                    if text != last or stream.duration - sent_at >= 0.5:
+                        last, sent_at = text, stream.duration
                         await send("partial")
         except WebSocketDisconnect:
             pass
