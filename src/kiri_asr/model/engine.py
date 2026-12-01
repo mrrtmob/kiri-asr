@@ -44,8 +44,10 @@ def load_tokens(path) -> List[str]:
 class Stream:
     """State of one audio stream: buffered features, encoder memory, hypotheses."""
 
-    def __init__(self, rec: "Recognizer"):
+    def __init__(self, rec: "Recognizer", context_graph=None):
         self._rec = rec
+        # hotwords of this stream; by default the ones the recogniser was created with
+        self.context_graph = (context_graph or None) if context_graph is not None else rec.context_graph
         self._resampler: Optional[Resampler] = None
         self._fbank = OnlineFbank()
         self._frames = np.zeros((0, NUM_MEL), np.float32)   # features not yet given to the encoder
@@ -57,8 +59,9 @@ class Stream:
         """Start a new segment. The encoder keeps its memory of the audio so far."""
         # "no token yet" is -1 (the decoder ignores it), followed by one blank: as in training
         ctx = (-1,) * (self._rec.context_size - 1) + (BLANK,)
-        # tokens -> (log prob, trailing blank frames)
-        self.hyps: Dict[Tuple[int, ...], tuple] = {ctx: (0.0, 0)}
+        # tokens -> (log prob, trailing blank frames, position in the hotword graph or None)
+        graph = self.context_graph
+        self.hyps: Dict[Tuple[int, ...], tuple] = {ctx: (0.0, 0, graph.root if graph else None)}
         self.frames_decoded = 0
 
     def accept_waveform(self, sample_rate: int, samples: np.ndarray) -> None:
@@ -82,8 +85,8 @@ class Stream:
             self._frames = np.concatenate([self._frames, feats])
 
     def best(self) -> Tuple[Tuple[int, ...], tuple]:
-        """The most likely hypothesis."""
-        return max(self.hyps.items(), key=lambda kv: kv[1][0])
+        """The most likely hypothesis. A bonus held for a hotword that was never finished does not count."""
+        return max(self.hyps.items(), key=lambda kv: kv[1][0] - (kv[1][2].total if kv[1][2] is not None else 0.0))
 
 
 class Recognizer:
@@ -92,11 +95,13 @@ class Recognizer:
                  max_active_paths: int = 4, provider: str = "cpu",
                  enable_endpoint_detection: bool = False,
                  rule1_min_trailing_silence: float = 2.4, rule2_min_trailing_silence: float = 1.2,
-                 rule3_min_utterance_length: float = 20.0):
+                 rule3_min_utterance_length: float = 20.0, context_graph=None):
         import onnxruntime as ort
 
         if decoding_method not in ("greedy_search", "modified_beam_search"):
             raise ValueError(f"decoding_method must be 'greedy_search' or 'modified_beam_search', got {decoding_method!r}")
+        if context_graph is not None and decoding_method != "modified_beam_search":
+            raise ValueError("hotwords need decoding_method='modified_beam_search'")
         if provider not in _PROVIDERS:
             raise ValueError(f"provider must be one of {sorted(_PROVIDERS)}, got {provider!r}")
         so = ort.SessionOptions()
@@ -122,6 +127,7 @@ class Recognizer:
         self.max_active_paths = int(max_active_paths)
         self.endpointing = bool(enable_endpoint_detection)
         self.rule1, self.rule2, self.rule3 = rule1_min_trailing_silence, rule2_min_trailing_silence, rule3_min_utterance_length
+        self.context_graph = context_graph
         self._dec_cache: Dict[Tuple[int, ...], np.ndarray] = {}
 
     # ---- model calls ------------------------------------------------------------
@@ -145,8 +151,10 @@ class Recognizer:
         return self.joiner.run(None, {"encoder_out": np.repeat(enc_frame[None], len(dec), 0), "decoder_out": dec})[0]
 
     # ---- the stream API -----------------------------------------------------------
-    def create_stream(self) -> Stream:
-        return Stream(self)
+    def create_stream(self, context_graph=None) -> Stream:
+        if context_graph and self.decoding_method != "modified_beam_search":
+            raise ValueError("hotwords need decoding_method='modified_beam_search'")
+        return Stream(self, context_graph)
 
     def is_ready(self, s: Stream) -> bool:
         return len(s._frames) >= self.chunk_frames
@@ -163,13 +171,13 @@ class Recognizer:
             s.frames_decoded += 1
 
     def _greedy_step(self, s: Stream, frame: np.ndarray) -> None:
-        (toks, (lp, trailing)), = s.hyps.items()
+        (toks, (lp, trailing, _)), = s.hyps.items()
         logits = self._joiner_logits(frame, self._decoder_out(toks[-self.context_size:])[None])[0]
         if self.blank_penalty:
             logits = logits.copy()
             logits[BLANK] -= self.blank_penalty
         y = int(logits.argmax())
-        s.hyps = {toks: (lp, trailing + 1)} if y == BLANK else {toks + (y,): (lp, 0)}
+        s.hyps = {toks: (lp, trailing + 1, None)} if y == BLANK else {toks + (y,): (lp, 0, None)}
 
     def _beam_step(self, s: Stream, frame: np.ndarray) -> None:
         """Keep the best few hypotheses; each may add at most one token per frame."""
@@ -181,6 +189,7 @@ class Recognizer:
             logits[:, BLANK] -= self.blank_penalty
         scores = _log_softmax(logits) + np.array([s.hyps[k][0] for k in keys], np.float32)[:, None]
         vocab = scores.shape[1]
+        graph = s.context_graph
         flat = scores.ravel()
         n = min(self.max_active_paths, flat.size)
         top = np.argpartition(-flat, n - 1)[:n]
@@ -188,13 +197,16 @@ class Recognizer:
         for i in top:
             h, y = divmod(int(i), vocab)
             k = keys[h]
-            lp = float(scores[h, y])
+            lp, state = float(scores[h, y]), s.hyps[k][2]
             if y == BLANK:
                 nk, trailing = k, s.hyps[k][1] + 1
             else:
                 nk, trailing = k + (y,), 0
+                if graph is not None:
+                    bonus, state = graph.step(state, y)
+                    lp += bonus
             old = new.get(nk)
-            new[nk] = (lp, trailing) if old is None else (float(np.logaddexp(old[0], lp)), min(old[1], trailing))
+            new[nk] = (lp, trailing, state) if old is None else (float(np.logaddexp(old[0], lp)), min(old[1], trailing), state)
         s.hyps = new
 
     def get_result(self, s: Stream) -> str:
@@ -205,7 +217,7 @@ class Recognizer:
         """A pause long enough to end the segment, or a segment that has run too long."""
         if not self.endpointing:
             return False
-        toks, (_, trailing) = s.best()
+        toks, (_, trailing, _state) = s.best()
         silence = trailing * FRAME_SECONDS
         has_text = len(toks) > self.context_size
         return (silence >= self.rule1

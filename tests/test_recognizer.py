@@ -64,3 +64,18 @@ def test_stream_api():
     s.finish()
     with pytest.raises(RuntimeError):
         s.feed(np.zeros(10, dtype=np.float32))
+
+
+@needs_model
+def test_hotwords_run_and_need_beam_search():
+    with pytest.raises(ValueError, match="modified_beam_search"):
+        KiriASR(MODEL, hotwords=["សៀមរាប"])
+    asr = KiriASR(MODEL, decoding_method="modified_beam_search", hotwords=["សៀមរាប", "中文", "KiriTTS :6"])
+    assert asr.skipped_hotwords == ["中文"]                 # no tokens for these characters
+    assert ("kiritts", 6.0) in [(normalize(h), s) for h, s in asr.hotwords]
+    assert isinstance(asr.transcribe(WAV).text, str)
+
+
+def normalize(text):
+    from kiri_asr import normalize_text
+    return normalize_text(text)

@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterator, List, Optional, Union
+from typing import Iterable, Iterator, List, Optional, Union
 
 import numpy as np
 
@@ -13,6 +13,15 @@ from .text import normalize_text
 PathLike = Union[str, Path]
 
 
+class _NoHotwords:
+    """Stands for "no hotwords on this stream" (None would mean "use the recogniser's")."""
+    root = None
+
+    def __bool__(self):
+        return False
+
+
+_NO_HOTWORDS = _NoHotwords()
 _TAIL_PADDING_S = 0.66  # silence appended at the end so the last chunk is decoded
 
 
@@ -111,10 +120,11 @@ def _to_mono_float32(samples) -> np.ndarray:
 class Stream:
     """A live recognition stream. Feed audio as it arrives, read ``text`` any time."""
 
-    def __init__(self, asr: "KiriASR"):
+    def __init__(self, asr: "KiriASR", context_graph=None, skipped_hotwords=()):
         self._asr = asr
         self._rec = asr._recognizer
-        self._stream = self._rec.create_stream()
+        self._stream = self._rec.create_stream(context_graph)
+        self.skipped_hotwords = list(skipped_hotwords)   # hotwords with characters the model cannot write
         self._segments: List[Segment] = []
         self._fed = 0.0           # seconds of audio received
         self._seg_start = 0.0
@@ -203,6 +213,7 @@ class KiriASR:
     def __init__(self, model_dir: PathLike, precision: str = "fp32", num_threads: int = 1,
                  decoding_method: str = "greedy_search", provider: str = "cpu",
                  endpointing: bool = False, endpoint_silence: float = 1.2,
+                 hotwords: Optional[Iterable[str]] = None, hotwords_file: str = "", hotwords_score: float = 3.0,
                  blank_penalty: float = 0.0):
         """
         model_dir        folder with encoder/decoder/joiner ``.onnx`` files and ``tokens.txt``
@@ -213,6 +224,11 @@ class KiriASR:
         endpointing      split the transcript into segments at pauses (useful for long audio
                          and live microphones); off by default so one file gives one segment
         endpoint_silence seconds of trailing silence that ends a segment
+        hotwords         words and phrases to lean towards, e.g. ``["គីរី", "KiriTTS"]``: names, places,
+                         terms the model would otherwise misspell. Needs modified_beam_search.
+        hotwords_file    the same as a text file, one per line (``phrase :6`` sets its own strength)
+        hotwords_score   bonus a complete hotword earns, whatever its length. 3 is gentle, 6 is firm;
+                         higher values start writing hotwords that were not said
         blank_penalty    makes the model less eager to output "nothing" on a frame, so it drops
                          fewer characters. 0 = off. In our test, 1.5 with
                          modified_beam_search lowered test CER from 22.2 % to 18.2 %.
@@ -223,6 +239,13 @@ class KiriASR:
         self.files = find_model_files(self.model_dir, precision)
         self.endpointing = endpointing
         self.decoding_method = decoding_method
+        self.hotwords_score = hotwords_score
+        self._tokenizer = None
+        lines = list(hotwords or [])
+        if hotwords_file:
+            with open(hotwords_file, encoding="utf-8") as f:
+                lines += f.read().splitlines()
+        graph, self.hotwords, self.skipped_hotwords = self._hotword_graph(lines, hotwords_score)
         self._recognizer = Recognizer(
             encoder=self.files.encoder, decoder=self.files.decoder, joiner=self.files.joiner,
             tokens=self.files.tokens, num_threads=num_threads,
@@ -230,7 +253,7 @@ class KiriASR:
             enable_endpoint_detection=endpointing,
             rule1_min_trailing_silence=max(2.4, endpoint_silence),
             rule2_min_trailing_silence=endpoint_silence,
-            rule3_min_utterance_length=20.0,
+            rule3_min_utterance_length=20.0, context_graph=graph,
         )
 
     @classmethod
@@ -238,9 +261,28 @@ class KiriASR:
         """Load a model folder from a Hugging Face Hub repo."""
         return cls(download_model(repo_id, kwargs.get("precision", "fp32"), revision), **kwargs)
 
-    def create_stream(self) -> Stream:
-        """A new live stream."""
-        return Stream(self)
+    def _hotword_graph(self, lines, score):
+        """(graph or None, parsed hotwords, skipped ones) for a list of hotword lines."""
+        from .model.hotwords import Tokenizer, build_graph, parse_hotwords
+
+        parsed = parse_hotwords(lines or [], score)
+        if not parsed:
+            return None, [], []
+        if self.decoding_method != "modified_beam_search":
+            raise ValueError("hotwords need decoding_method='modified_beam_search'")
+        if self._tokenizer is None:
+            bpe = self.model_dir / "bpe.model"
+            self._tokenizer = Tokenizer.from_files(self.files.tokens, bpe if bpe.is_file() else None)
+        graph, skipped = build_graph(parsed, self._tokenizer, normalize_text)
+        return (graph if graph.num_phrases else None), parsed, skipped
+
+    def create_stream(self, hotwords: Optional[Iterable[str]] = None, hotwords_score: Optional[float] = None) -> Stream:
+        """A new live stream. ``hotwords`` gives this stream its own list instead of the
+        recogniser's; an empty list switches them off for this stream."""
+        if hotwords is None:
+            return Stream(self, skipped_hotwords=self.skipped_hotwords)
+        graph, _, skipped = self._hotword_graph(list(hotwords), self.hotwords_score if hotwords_score is None else hotwords_score)
+        return Stream(self, graph if graph is not None else _NO_HOTWORDS, skipped)
 
     def transcribe(self, audio, sample_rate: Optional[int] = None, chunk_seconds: float = 1.0) -> Result:
         """Transcribe a file path or an array of samples.

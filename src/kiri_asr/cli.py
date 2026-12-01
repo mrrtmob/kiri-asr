@@ -18,6 +18,9 @@ def main(argv=None) -> int:
     t.add_argument("--decoding-method", choices=["greedy_search", "modified_beam_search"], default="greedy_search")
     t.add_argument("--blank-penalty", type=float, default=0.0,
                    help="0 = off; 1.5 with modified_beam_search drops fewer characters")
+    t.add_argument("--hotwords-file", default="", help="text file of words to lean towards, one per line "
+                   "(needs --decoding-method modified_beam_search)")
+    t.add_argument("--hotwords-score", type=float, default=3.0, help="3 = gentle (default), 6 = firm")
     t.add_argument("--provider", default="cpu", help="onnxruntime provider: cpu, cuda, coreml")
     t.add_argument("--segments", action="store_true", help="split at pauses and print one line per segment")
     t.add_argument("--live", action="store_true", help="show the transcript growing as audio is fed")
@@ -32,6 +35,9 @@ def main(argv=None) -> int:
     u.add_argument("--decoding-method", choices=["greedy_search", "modified_beam_search"], default="greedy_search")
     u.add_argument("--blank-penalty", type=float, default=0.0,
                    help="0 = off; 1.5 with modified_beam_search drops fewer characters")
+    u.add_argument("--hotwords-file", default="", help="text file of words to lean towards, one per line "
+                   "(needs --decoding-method modified_beam_search)")
+    u.add_argument("--hotwords-score", type=float, default=3.0, help="3 = gentle (default), 6 = firm")
     u.add_argument("--provider", default="cpu")
     u.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to reach it from other devices")
     u.add_argument("--port", type=int, default=8790)
@@ -44,6 +50,7 @@ def main(argv=None) -> int:
 
     kwargs = dict(precision=args.precision, num_threads=args.threads, decoding_method=args.decoding_method,
                   blank_penalty=args.blank_penalty,
+                  hotwords_file=args.hotwords_file, hotwords_score=args.hotwords_score,
                   provider=args.provider, endpointing=args.segments)
     try:
         asr = KiriASR(args.model or download_model(args.hub, args.precision), **kwargs)
