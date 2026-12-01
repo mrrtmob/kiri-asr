@@ -58,6 +58,17 @@
   ol#segs li { display: flex; gap: 12px; padding: 5px 0; }
   ol#segs time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 13px; padding-top: 3px; }
   #err { color: var(--live); margin-top: 12px; font-size: 14px; }
+  details.hot { margin-top: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 20px; }
+  details.hot summary { cursor: pointer; font-weight: 600; font-size: 15px; list-style-position: inside; }
+  details.hot summary small { color: var(--muted); font-weight: 400; margin-left: 6px; }
+  details.hot p { color: var(--muted); font-size: 14px; margin: 10px 0 8px; }
+  details.hot textarea { width: 100%; min-height: 96px; resize: vertical; border: 1px solid var(--line); border-radius: 8px;
+                         padding: 10px 12px; background: var(--bg); color: var(--ink); font: inherit; line-height: 1.7; }
+  details.hot textarea:focus-visible, details.hot select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  details.hot .row { margin-top: 10px; font-size: 14px; color: var(--muted); }
+  details.hot select { font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px;
+                       background: var(--bg); color: var(--ink); }
+  #hot-note { font-size: 13px; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -89,6 +100,22 @@
     </div>
   </section>
 
+  <details class="hot" id="hot-box" hidden>
+    <summary>Hotwords <small id="hot-count"></small></summary>
+    <p>Names and terms the model should lean towards, one per line. They apply to the next file or recording.</p>
+    <textarea id="hot" lang="km" spellcheck="false" placeholder="គីរី&#10;KiriTTS&#10;សៀមរាប"></textarea>
+    <div class="row">
+      <label for="hot-score">Strength</label>
+      <select id="hot-score">
+        <option value="3">Gentle</option>
+        <option value="6">Firm</option>
+        <option value="9">Strong (may add words nobody said)</option>
+      </select>
+      <button class="link" id="hot-clear" type="button">Clear</button>
+      <span id="hot-note" role="status"></span>
+    </div>
+  </details>
+
   <div id="err" role="alert"></div>
 
   <section class="out">
@@ -110,7 +137,24 @@ let ws = null, busy = false;
 
 fetch("/info").then(r => r.json()).then(i => {
   $("model").textContent = [i.model, i.precision].filter(Boolean).join(" · ");
+  $("hot-box").hidden = !i.hotwords;      // hotwords need beam search
 }).catch(() => {});
+
+// ---- hotwords ----------------------------------------------------------------
+function hotwords() { return $("hot").value.split("\n").map(s => s.trim()).filter(Boolean); }
+function hotChanged() {
+  const n = hotwords().length;
+  $("hot-count").textContent = n ? n + (n === 1 ? " word" : " words") : "none";
+  try { localStorage.setItem("kiri-asr-hotwords", $("hot").value); localStorage.setItem("kiri-asr-hot-score", $("hot-score").value); } catch (e) {}
+}
+try {
+  $("hot").value = localStorage.getItem("kiri-asr-hotwords") || "";
+  $("hot-score").value = localStorage.getItem("kiri-asr-hot-score") || "3";
+} catch (e) {}
+$("hot").addEventListener("input", hotChanged);
+$("hot-score").addEventListener("change", hotChanged);
+$("hot-clear").addEventListener("click", () => { $("hot").value = ""; $("hot-note").textContent = ""; hotChanged(); });
+hotChanged();
 
 function fmt(s) { const m = Math.floor(s / 60); return m + ":" + (s - m * 60).toFixed(1).padStart(4, "0"); }
 function setState(html) { $("state").innerHTML = html; }
@@ -142,11 +186,21 @@ function connect(sampleRate) {
     const s = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
     s.binaryType = "arraybuffer";
     s.onopen = () => {
-      s.send(JSON.stringify({ type: "start", sample_rate: sampleRate })); resolve(s);
+      const start = { type: "start", sample_rate: sampleRate };
+      if (!$("hot-box").hidden) { start.hotwords = hotwords(); start.hotwords_score = Number($("hot-score").value); }
+      $("hot-note").textContent = "";
+      s.send(JSON.stringify(start)); resolve(s);
     };
     s.onerror = () => reject(new Error("Cannot reach the server. Is `kiri-asr ui` still running?"));
     s.onmessage = e => {
       const m = JSON.parse(e.data);
+      if (m.type === "error") { fail(m.message); s.close(); return; }
+      if (m.type === "hotwords") {
+        $("hot-note").textContent = m.skipped.length
+          ? "Using " + m.used + ". Skipped (characters the model cannot write): " + m.skipped.join(", ")
+          : "Using " + m.used + (m.used === 1 ? " hotword" : " hotwords");
+        return;
+      }
       show(m); if (m.type === "final") s.close();
     };
   });

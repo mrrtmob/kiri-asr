@@ -32,7 +32,8 @@ def create_app(asr, model_name: str = ""):
 
     @app.get("/info")
     def info():
-        return JSONResponse(dict(model=model_name, precision=getattr(asr, "precision", ""), sample_rate=asr.sample_rate))
+        return JSONResponse(dict(model=model_name, precision=getattr(asr, "precision", ""), sample_rate=asr.sample_rate,
+                                 hotwords=getattr(asr, "decoding_method", "") == "modified_beam_search"))
 
     @app.websocket("/ws")
     async def ws(sock: WebSocket):
@@ -53,9 +54,19 @@ def create_app(asr, model_name: str = ""):
                 if msg.get("text") is not None:
                     cmd = json.loads(msg["text"])
                     if cmd.get("type") == "start":
-                        stream = asr.create_stream()
+                        words = [str(w) for w in (cmd.get("hotwords") or []) if str(w).strip()][:500]
+                        try:
+                            stream = asr.create_stream(hotwords=words if "hotwords" in cmd else None,
+                                                       hotwords_score=float(cmd.get("hotwords_score") or 3.0))
+                        except ValueError as e:
+                            await sock.send_text(json.dumps(dict(type="error", message=str(e))))
+                            stream = None
+                            continue
                         busy, last, sent_at = 0.0, None, 0.0
                         rate = int(cmd.get("sample_rate") or 16000)
+                        if words:
+                            await sock.send_text(json.dumps(dict(type="hotwords", used=len(words) - len(stream.skipped_hotwords),
+                                                                 skipped=stream.skipped_hotwords), ensure_ascii=False))
                     elif cmd.get("type") == "stop" and stream is not None:
                         t0 = time.perf_counter()
                         async with lock:
