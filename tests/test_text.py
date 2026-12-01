@@ -41,3 +41,30 @@ def test_features_and_resampling():
     assert len(y) == 16000
     expected = np.sin(2 * np.pi * 1000 * np.arange(16000) / 16000)
     assert np.abs(y[200:-200] - expected[200:-200]).max() < 1e-2           # still a clean 1 kHz tone
+
+
+def test_hotword_matcher():
+    """A finished hotword keeps its bonus; an unfinished or broken one keeps nothing."""
+    from kiri_asr.model.hotwords import ContextGraph, Tokenizer, parse_hotwords
+
+    g = ContextGraph([((1, 2, 3), 6.0), ((7,), 3.0)])
+
+    def total(seq):
+        state, s = g.root, 0.0
+        for t in seq:
+            bonus, state = g.step(state, t)
+            s += bonus
+        return round(s - g.pending(state), 6)
+
+    assert total([1, 2, 3]) == 6.0            # whole hotword
+    assert total([9, 1, 2, 3, 9]) == 6.0      # ... inside other text
+    assert total([1, 2]) == 0.0               # never finished
+    assert total([1, 2, 9]) == 0.0            # broken
+    assert total([7, 7]) == 6.0               # a one-token hotword said twice
+    assert total([1, 1, 2, 3]) == 6.0         # a false start, then the real thing
+
+    tok = Tokenizer(["<blk>", "<sos>", "<unk>", "▁", "a", "b", "ab", "c"], [0, 0, 0, -1.0, -3.0, -3.0, -2.0, -3.0])
+    assert tok.encode("ab c") == [3, 6, 3, 7]          # "ab" as one token beats "a" + "b"
+    assert tok.encode("ab", word_start=False) == [6]   # glued to the previous word: no boundary token
+    assert tok.encode("xyz") is None                   # characters the model has no token for
+    assert parse_hotwords(["# names", "", "kiri", "siem reap :6"], 3.0) == [("kiri", 3.0), ("siem reap", 6.0)]
