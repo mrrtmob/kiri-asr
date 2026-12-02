@@ -3,7 +3,7 @@
 **Real-time Khmer speech recognition that runs on your own machine.**
 
 Kiri ASR turns Khmer speech into text as it is spoken. It works on a laptop CPU, needs no
-GPU, and works offline.
+GPU, and keeps working offline once the model is downloaded.
 
 This is the **community version** of the speech technology behind
 [KiriTTS](https://www.kiritts.com). The **Pro version** lives at
@@ -12,7 +12,7 @@ This is the **community version** of the speech technology behind
 ```python
 from kiri_asr import KiriASR
 
-asr = KiriASR("path/to/model")
+asr = KiriASR()
 print(asr.transcribe("hello.wav").text)
 ```
 
@@ -35,7 +35,7 @@ pip install '.[ui]'
 ```python
 from kiri_asr import KiriASR
 
-asr = KiriASR("path/to/model")          # a folder with *.onnx and tokens.txt
+asr = KiriASR()                          # downloads the model once, then loads from cache
 
 result = asr.transcribe("meeting.wav")   # wav, flac, ogg or mp3, any sample rate
 print(result.text)
@@ -68,7 +68,7 @@ final_text = stream.finish()
 Turn on `endpointing` to split the transcript at pauses and get a timestamp for each part.
 
 ```python
-asr = KiriASR("path/to/model", endpointing=True)
+asr = KiriASR(endpointing=True)
 
 for seg in asr.transcribe("lecture.mp3").segments:
     print(f"[{seg.start:6.1f} - {seg.end:6.1f}]  {seg.text}")
@@ -77,15 +77,15 @@ for seg in asr.transcribe("lecture.mp3").segments:
 ## Command line
 
 ```bash
-kiri-asr transcribe --model path/to/model clip.wav
+kiri-asr transcribe clip.wav
 ```
 
 ```bash
-kiri-asr transcribe --model path/to/model --live clip.wav
+kiri-asr transcribe --live clip.wav
 ```
 
 ```bash
-kiri-asr transcribe --model path/to/model --json --segments lecture.mp3
+kiri-asr transcribe --json --segments lecture.mp3
 ```
 
 | Flag | What it does |
@@ -94,13 +94,13 @@ kiri-asr transcribe --model path/to/model --json --segments lecture.mp3
 | `--segments` | split at pauses, one line per segment |
 | `--json` | one JSON object per file |
 | `--threads N` | CPU threads to use |
-| `--model DIR` | model folder with `*.onnx` and `tokens.txt` |
-| `--hub user/repo` | download the model from a Hugging Face repo instead |
+| `--model DIR` | use a model folder on disk instead of downloading |
+| `--hub user/repo` | download the model from another Hugging Face repo |
 
 ## Try it in the browser
 
 ```bash
-kiri-asr ui --model path/to/model
+kiri-asr ui
 ```
 
 This opens `http://localhost:8790` with two tabs: **upload a file**, or **speak into the
@@ -115,11 +115,11 @@ makes the page reachable from other devices, but browsers only allow the microph
 Two settings make the model drop fewer characters. They cost almost no speed.
 
 ```python
-asr = KiriASR("path/to/model", decoding_method="modified_beam_search", blank_penalty=1.5)
+asr = KiriASR(decoding_method="modified_beam_search", blank_penalty=1.5)
 ```
 
 ```bash
-kiri-asr transcribe --model path/to/model --decoding-method modified_beam_search --blank-penalty 1.5 clip.wav
+kiri-asr transcribe --decoding-method modified_beam_search --blank-penalty 1.5 clip.wav
 ```
 
 In our test this lowered the character error rate from 22.2 % to 18.2 %. Your audio may
@@ -132,14 +132,13 @@ thing it knows. Give it a list and it will lean towards those words when the aud
 
 ```python
 asr = KiriASR(
-    "path/to/model",
     decoding_method="modified_beam_search",
     hotwords=["គីរី", "KiriTTS", "សៀមរាប"],
 )
 ```
 
 ```bash
-kiri-asr transcribe --model path/to/model --decoding-method modified_beam_search --hotwords-file names.txt clip.wav
+kiri-asr transcribe --decoding-method modified_beam_search --hotwords-file names.txt clip.wav
 ```
 
 A hotwords file has one word or phrase per line. Add ` :6` after an entry to give it its
@@ -161,11 +160,11 @@ listed words that nobody said. Keep the list to the terms you actually expect.
 
 ## Options
 
-`KiriASR(model_dir, **options)`
+`KiriASR(model=None, **options)`
 
 | Option | Default | Meaning |
 |---|---|---|
-| `model_dir` | required | folder with the `.onnx` model files and `tokens.txt` |
+| `model` | `None` | nothing: the Kiri ASR model from Hugging Face. Or a local model folder, or a Hugging Face repo id |
 | `precision` | `"fp32"` | `"fp32"` for full precision, `"int8"` for a smaller and faster quantised model |
 | `num_threads` | `1` | CPU threads |
 | `decoding_method` | `"greedy_search"` | `"modified_beam_search"` is more accurate |
@@ -176,6 +175,25 @@ listed words that nobody said. Keep the list to the terms you actually expect.
 | `endpointing` | `False` | split the transcript into timed segments at pauses |
 | `endpoint_silence` | `1.2` | seconds of silence that end a segment |
 | `provider` | `"cpu"` | `"cpu"`, `"cuda"` or `"coreml"` |
+| `revision` | `None` | pin a branch, tag or commit of the Hugging Face repo |
+
+## Where the model comes from
+
+With no arguments, Kiri ASR downloads its model from the Hugging Face repo
+`mrrtmob/kiri-asr` and caches it, so later runs start instantly and work offline.
+
+```python
+KiriASR()                          # the default model
+KiriASR("path/to/model")           # a folder on disk
+KiriASR("user/repo")               # another Hugging Face repo
+```
+
+Set the `KIRI_ASR_REPO` environment variable to change the default repo.
+
+A model folder holds `encoder.onnx`, `decoder.onnx`, `joiner.onnx` and `tokens.txt`, plus
+`bpe.model`, which hotwords use to split words exactly as the model was trained to.
+Everything about the model itself, including training data, accuracy and limits, is in
+its model card on Hugging Face.
 
 ## How it works
 
@@ -203,8 +221,8 @@ Everything between raw audio and text lives in `kiri_asr/model/`:
 | `engine.py` | runs the three ONNX model files chunk by chunk and picks the tokens |
 | `hotwords.py` | splits hotwords into the model's tokens and matches them during the search |
 
-Dependencies are deliberately few: `numpy`, `onnxruntime` and `soundfile` for reading audio
-files; `huggingface_hub` only if you download a model. For a locked-down install,
+Dependencies are deliberately few: `numpy`, `onnxruntime`, `soundfile` for reading audio
+files, and `huggingface_hub` for the one-time model download. For a locked-down install,
 pin them to exact versions with hashes and load the model from a local folder.
 
 ## Text helpers

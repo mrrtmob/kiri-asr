@@ -29,6 +29,26 @@ def test_find_model_files(tmp_path):
         find_model_files(tmp_path)
 
 
+def test_resolve_model(tmp_path, monkeypatch):
+    """No argument -> the default Hub repo; "user/repo" -> that repo; a folder -> the folder."""
+    import kiri_asr.recognizer as rec
+
+    calls = []
+    monkeypatch.setattr(rec, "download_model", lambda repo, precision, revision: calls.append((repo, precision, revision)) or tmp_path)
+    monkeypatch.delenv("KIRI_ASR_REPO", raising=False)
+    assert rec.resolve_model(None) == tmp_path and calls[-1] == (None, "fp32", None)
+    assert rec.default_repo() == rec.DEFAULT_REPO
+    monkeypatch.setenv("KIRI_ASR_REPO", "someone/other")
+    assert rec.default_repo() == "someone/other"
+    assert rec.resolve_model("user/repo", "fp32", "v1") == tmp_path and calls[-1] == ("user/repo", "fp32", "v1")
+    n = len(calls)
+    assert rec.resolve_model(tmp_path) == tmp_path and len(calls) == n      # a real folder is used as it is
+    with pytest.raises(FileNotFoundError):
+        rec.resolve_model("/no/such/dir")
+    with pytest.raises(FileNotFoundError):
+        rec.resolve_model("./relative/missing")
+
+
 def test_missing_hub_repo_is_a_clear_error(monkeypatch):
     import huggingface_hub
     import kiri_asr.recognizer as rec

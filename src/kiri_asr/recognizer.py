@@ -1,6 +1,7 @@
 """Streaming Khmer ASR: the public API. The recognition engine is in kiri_asr.model."""
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -54,12 +55,21 @@ class Result:
         return self.elapsed / self.duration if self.duration > 0 else float("nan")
 
 
-def download_model(repo_id: str, precision: str = "fp32", revision: Optional[str] = None) -> Path:
+DEFAULT_REPO = "mrrtmob/kiri-asr"     # the Kiri ASR community model on the Hugging Face Hub
+
+
+def default_repo() -> str:
+    """The Hub repo used when no model is given: $KIRI_ASR_REPO, else DEFAULT_REPO."""
+    return os.environ.get("KIRI_ASR_REPO") or DEFAULT_REPO
+
+
+def download_model(repo_id: Optional[str] = None, precision: str = "fp32", revision: Optional[str] = None) -> Path:
     """Fetch a model folder from the Hugging Face Hub (cached after the first time) and return its path."""
+    repo_id = repo_id or default_repo()
     try:
         from huggingface_hub import snapshot_download
     except ImportError as e:
-        raise ImportError("Downloading a model needs huggingface_hub: pip install 'kiri-asr[hub]'") from e
+        raise ImportError("Downloading a model needs huggingface_hub: pip install huggingface_hub") from e
     # fetch only the files for the chosen precision
     allow = ["*.int8.onnx" if precision == "int8" else "*.onnx", "tokens.txt", "bpe.model"]
     ignore = None if precision == "int8" else ["*.int8.onnx", "*.fp16.onnx"]
@@ -68,7 +78,22 @@ def download_model(repo_id: str, precision: str = "fp32", revision: Optional[str
     except Exception as e:
         raise FileNotFoundError(
             f"Could not download the model '{repo_id}' from the Hugging Face Hub ({type(e).__name__}: "
-            f"{str(e)[:200]}). Check the repo name and your connection, or pass a local model folder.") from e
+            f"{str(e)[:200]}). Check the repo name and your connection, pass a local model folder "
+            f"instead, or set KIRI_ASR_REPO to another repo.") from e
+
+
+def resolve_model(model: Optional[PathLike] = None, precision: str = "fp32", revision: Optional[str] = None) -> Path:
+    """None -> the default Hub model; an existing folder -> that folder; "user/repo" -> that Hub repo."""
+    if model is None or str(model) == "":
+        return download_model(None, precision, revision)
+    p = Path(model)
+    if p.is_dir():
+        return p
+    s = str(model)
+    looks_like_repo = s.count("/") == 1 and not s.startswith((".", "/", "~")) and not s.endswith("/")
+    if looks_like_repo:
+        return download_model(s, precision, revision)
+    raise FileNotFoundError(f"Model directory not found: {p}")
 
 
 def find_model_files(model_dir: PathLike, precision: str = "fp32") -> ModelFiles:
@@ -202,7 +227,8 @@ class Stream:
 class KiriASR:
     """Khmer streaming speech recogniser.
 
-    >>> asr = KiriASR("path/to/model")         # a folder with *.onnx and tokens.txt
+    >>> asr = KiriASR()                        # the default model, downloaded from the Hub once
+    >>> asr = KiriASR("path/to/model")         # or a local folder with *.onnx and tokens.txt
     >>> asr.transcribe("clip.wav").text
     >>> for partial in asr.stream_file("clip.wav"):
     ...     print(partial)
@@ -210,13 +236,19 @@ class KiriASR:
 
     sample_rate = 16000
 
-    def __init__(self, model_dir: PathLike, precision: str = "fp32", num_threads: int = 1,
+    def __init__(self, model: Optional[PathLike] = None, precision: str = "fp32", num_threads: int = 1,
                  decoding_method: str = "greedy_search", provider: str = "cpu",
                  endpointing: bool = False, endpoint_silence: float = 1.2,
                  hotwords: Optional[Iterable[str]] = None, hotwords_file: str = "", hotwords_score: float = 3.0,
-                 blank_penalty: float = 0.0):
+                 blank_penalty: float = 0.0, revision: Optional[str] = None,
+                 model_dir: Optional[PathLike] = None):
         """
-        model_dir        folder with encoder/decoder/joiner ``.onnx`` files and ``tokens.txt``
+        model            optional. Left out: the default Kiri ASR model is downloaded from the
+                         Hugging Face Hub (once, then cached). Or a local folder with
+                         encoder/decoder/joiner ``.onnx`` files and ``tokens.txt``, or a Hub
+                         repo id such as ``"user/repo"``.
+        revision         Hub branch, tag or commit, when the model comes from the Hub
+        model_dir        older name for ``model``; still accepted
         precision        "fp32" (default) or "int8" (quantised: smaller and faster, slightly less exact)
         num_threads      CPU threads for the neural network
         decoding_method  "greedy_search" or "modified_beam_search"
@@ -235,7 +267,7 @@ class KiriASR:
         """
         from .model import Recognizer
 
-        self.model_dir = Path(model_dir)
+        self.model_dir = resolve_model(model if model is not None else model_dir, precision, revision)
         self.files = find_model_files(self.model_dir, precision)
         self.endpointing = endpointing
         self.decoding_method = decoding_method

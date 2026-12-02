@@ -19,10 +19,11 @@ dependencies = [
     "onnxruntime>=1.17",
     "numpy>=1.22",
     "soundfile>=0.12",
+    "huggingface_hub>=0.23",
 ]
 
 [project.optional-dependencies]
-hub = ["huggingface_hub>=0.23"]
+hub = []   # kept so "kiri-asr[hub]" still installs; huggingface_hub is a normal dependency now
 ui = ["fastapi>=0.110", "uvicorn[standard]>=0.29"]
 dev = ["pytest>=7"]
 
