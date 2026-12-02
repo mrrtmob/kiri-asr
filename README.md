@@ -16,6 +16,17 @@ asr = KiriASR()
 print(asr.transcribe("hello.wav").text)
 ```
 
+## Why Kiri ASR
+
+- **Live transcripts.** Text appears while the person is still speaking, not after the file ends.
+- **Runs anywhere.** CPU only. No GPU, no cloud account, no audio leaving your machine.
+- **Small and inspectable.** The whole recogniser is a few hundred lines of Python in this
+  package, on top of `numpy` and `onnxruntime`. No other speech library underneath.
+- **Zero setup.** The model downloads itself the first time and is cached after that.
+- **Files or microphone.** One API for recordings, in-memory audio and live streams.
+- **Batteries included.** A Python library, a command line tool and a browser test page.
+- **Open.** Apache-2.0.
+
 ## Install
 
 ```bash
@@ -236,6 +247,14 @@ from kiri_asr import normalize_text, cer
 normalize_text("សួស្តី។  Hello!")        # 'សួស្តី hello'
 cer(reference, hypothesis)              # character error rate in percent, spaces ignored
 ```
+
+## Community and Pro
+
+| | Kiri ASR (this project) | Pro at [kiritts.com](https://www.kiritts.com) |
+|---|---|---|
+| Where it runs | your own machine | hosted service |
+| Cost | free, Apache-2.0 | see kiritts.com |
+| Best for | offline use, experiments, building it into your own app | production workloads |
 
 ## Development
 
