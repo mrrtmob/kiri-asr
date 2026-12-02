@@ -177,6 +177,36 @@ listed words that nobody said. Keep the list to the terms you actually expect.
 | `endpoint_silence` | `1.2` | seconds of silence that end a segment |
 | `provider` | `"cpu"` | `"cpu"`, `"cuda"` or `"coreml"` |
 
+## How it works
+
+![Kiri ASR architecture: audio, resampling, features, streaming encoder, joiner and decoder, search, text](docs/architecture.svg)
+
+Kiri ASR is a streaming transducer. Audio is cut into short frames and described by 80
+numbers each. The **encoder** reads those frames 320 ms at a time, keeping a memory of
+what it has already heard, and produces one vector for every 40 ms of audio. For each of
+those, the **joiner** combines it with a vector from the **decoder**, which summarises the
+last two tokens written, and scores every possible next token, including "nothing yet".
+A **search** step picks the tokens, and each one it writes is fed back to the decoder.
+Because nothing needs to see the end of the recording, text appears while you speak.
+
+The whole model is about 24 million parameters, small enough to run faster than real time
+on one CPU core.
+
+## What is inside
+
+Everything between raw audio and text lives in `kiri_asr/model/`:
+
+| File | Job |
+|---|---|
+| `resample.py` | converts any sample rate to 16 kHz |
+| `features.py` | turns audio into 80-band log-mel features |
+| `engine.py` | runs the three ONNX model files chunk by chunk and picks the tokens |
+| `hotwords.py` | splits hotwords into the model's tokens and matches them during the search |
+
+Dependencies are deliberately few: `numpy`, `onnxruntime` and `soundfile` for reading audio
+files; `huggingface_hub` only if you download a model. For a locked-down install,
+pin them to exact versions with hashes and load the model from a local folder.
+
 ## Text helpers
 
 The transcript is plain normalised text: no punctuation, digits as written. To score a
