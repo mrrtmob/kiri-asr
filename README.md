@@ -125,6 +125,58 @@ kiri-asr transcribe --model path/to/model --decoding-method modified_beam_search
 In our test this lowered the character error rate from 22.2 % to 18.2 %. Your audio may
 prefer a slightly different `blank_penalty`; values between 1.0 and 2.0 are worth trying.
 
+## Hotwords
+
+A model has never seen most names, brands and technical terms, so it writes the closest
+thing it knows. Give it a list and it will lean towards those words when the audio is close.
+
+```python
+asr = KiriASR(
+    "path/to/model",
+    decoding_method="modified_beam_search",
+    hotwords=["គីរី", "KiriTTS", "សៀមរាប"],
+)
+```
+
+```bash
+kiri-asr transcribe --model path/to/model --decoding-method modified_beam_search --hotwords-file names.txt clip.wav
+```
+
+A hotwords file has one word or phrase per line. Add ` :6` after an entry to give it its
+own strength, and start a line with `#` for a comment.
+
+`hotwords_score` sets how hard the lean is. In our test with a 100-word list, half of them
+words that were never spoken:
+
+| `hotwords_score` | listed words written correctly | unspoken listed words that appeared | overall error rate |
+|---|---|---|---|
+| off | 25 of 101 | 2 | 18.20 % |
+| `3` (default) | 34 of 101 | 4 | 18.01 % |
+| `6` | 38 of 101 | 6 | 18.02 % |
+| `9` | 40 of 101 | 14 | 18.13 % |
+
+Hotwords help the model choose between things that sound alike. They cannot make it hear
+a word it has no sounds for, and a very long list or a very high score will start writing
+listed words that nobody said. Keep the list to the terms you actually expect.
+
+## Options
+
+`KiriASR(model_dir, **options)`
+
+| Option | Default | Meaning |
+|---|---|---|
+| `model_dir` | required | folder with the `.onnx` model files and `tokens.txt` |
+| `precision` | `"fp32"` | `"fp32"` for full precision, `"int8"` for a smaller and faster quantised model |
+| `num_threads` | `1` | CPU threads |
+| `decoding_method` | `"greedy_search"` | `"modified_beam_search"` is more accurate |
+| `blank_penalty` | `0.0` | higher values drop fewer characters; see above |
+| `hotwords` | `None` | list of words and phrases to lean towards (needs `modified_beam_search`) |
+| `hotwords_file` | `""` | the same, as a text file with one entry per line |
+| `hotwords_score` | `3.0` | bonus for a complete hotword: `3` gentle, `6` firm |
+| `endpointing` | `False` | split the transcript into timed segments at pauses |
+| `endpoint_silence` | `1.2` | seconds of silence that end a segment |
+| `provider` | `"cpu"` | `"cpu"`, `"cuda"` or `"coreml"` |
+
 ## Text helpers
 
 The transcript is plain normalised text: no punctuation, digits as written. To score a
