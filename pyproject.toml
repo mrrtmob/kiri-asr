@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "kiri-asr"
 version = "0.1.0"
-description = "Kiri ASR, community version: real-time Khmer speech recognition from KiriTTS"
+description = "Kiri ASR, community version: real-time Khmer speech recognition, shared for the community"
 readme = "README.md"
 requires-python = ">=3.9"
 license = "Apache-2.0"

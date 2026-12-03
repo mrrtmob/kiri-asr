@@ -55,7 +55,7 @@ class Result:
         return self.elapsed / self.duration if self.duration > 0 else float("nan")
 
 
-DEFAULT_REPO = "mrrtmob/kiri-asr"     # the Kiri ASR community model on the Hugging Face Hub
+DEFAULT_REPO = "mrrtmob/kiri-asr-small"     # the Kiri ASR community model on the Hugging Face Hub
 
 
 def default_repo() -> str:

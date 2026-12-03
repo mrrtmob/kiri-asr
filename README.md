@@ -5,9 +5,11 @@
 Kiri ASR turns Khmer speech into text as it is spoken. It works on a laptop CPU, needs no
 GPU, and keeps working offline once the model is downloaded.
 
-This is the **community version** of the speech technology behind
-[KiriTTS](https://www.kiritts.com). The **Pro version** lives at
-[kiritts.com](https://www.kiritts.com).
+This is the **community version**, shared freely for everyone to use and build on. For
+production use, the **Pro version** lives at [kiritts.com](https://www.kiritts.com).
+
+- **Model:** [mrrtmob/kiri-asr-small](https://huggingface.co/mrrtmob/kiri-asr-small) on Hugging Face
+- **JavaScript version:** `kiri-asr-js`, the same model in the browser and on Node
 
 ```python
 from kiri_asr import KiriASR
@@ -191,7 +193,7 @@ listed words that nobody said. Keep the list to the terms you actually expect.
 ## Where the model comes from
 
 With no arguments, Kiri ASR downloads its model from the Hugging Face repo
-`mrrtmob/kiri-asr` and caches it, so later runs start instantly and work offline.
+`mrrtmob/kiri-asr-small` and caches it, so later runs start instantly and work offline.
 
 ```python
 KiriASR()                          # the default model
