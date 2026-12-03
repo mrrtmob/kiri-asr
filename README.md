@@ -154,19 +154,6 @@ asr = KiriASR(
 kiri-asr transcribe --decoding-method modified_beam_search --hotwords-file names.txt clip.wav
 ```
 
-A hotwords file has one word or phrase per line. Add ` :6` after an entry to give it its
-own strength, and start a line with `#` for a comment.
-
-`hotwords_score` sets how hard the lean is. In our test with a 100-word list, half of them
-words that were never spoken:
-
-| `hotwords_score` | listed words written correctly | unspoken listed words that appeared | overall error rate |
-|---|---|---|---|
-| off | 25 of 101 | 2 | 18.20 % |
-| `3` (default) | 34 of 101 | 4 | 18.01 % |
-| `6` | 38 of 101 | 6 | 18.02 % |
-| `9` | 40 of 101 | 14 | 18.13 % |
-
 Hotwords help the model choose between things that sound alike. They cannot make it hear
 a word it has no sounds for, and a very long list or a very high score will start writing
 listed words that nobody said. Keep the list to the terms you actually expect.
