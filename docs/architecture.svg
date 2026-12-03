@@ -1,97 +1,154 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" width="800" height="800" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 740" width="940" height="740" font-family="'Times New Roman', Times, 'Nimbus Roman', serif">
   <title>Kiri ASR architecture</title>
-  <desc>Audio is resampled to 16 kHz, turned into 80-band log-mel features, and read 320 ms at a time by a streaming encoder. A joiner combines each encoder vector with a decoder vector built from the last two tokens and scores every token. A search step picks tokens and feeds them back to the decoder. The result is text.</desc>
+  <desc>Figure in the style of a research paper. A 16 kHz waveform is converted to 80-dimensional log-mel features at 100 Hz, subsampled by a convolutional front end to 50 Hz, and passed through six causal Zipformer stacks running at 50, 25, 12.5, 6.25, 12.5 and 25 Hz, then downsampled to 25 Hz. A stateless decoder embeds the last two tokens and applies a one-dimensional convolution. The joiner projects both outputs, adds them, applies tanh and a linear layer with softmax over 500 BPE units. A search step picks tokens and feeds them back to the decoder.</desc>
   <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M0 0 L10 5 L0 10 z" fill="#5b6472"/>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M0 1 L10 5 L0 9 z" fill="#000"/>
     </marker>
     <style>
-      .bg   { fill: #ffffff; }
-      .code { fill: #f3f4f6; stroke: #9aa3b0; stroke-width: 1.5; }
-      .onnx { fill: #e3efff; stroke: #2f6fd0; stroke-width: 1.5; }
-      .out  { fill: #e4f6ea; stroke: #2e8b57; stroke-width: 1.5; }
-      .t    { fill: #111827; font-size: 17px; font-weight: 600; }
-      .s    { fill: #374151; font-size: 13.5px; }
-      .f    { fill: #6b7280; font-size: 12.5px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-      .n    { fill: #4b5563; font-size: 12.5px; }
-      .line { stroke: #5b6472; stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+      .bg   { fill: #fff; }
+      .b    { fill: #fff; stroke: #000; stroke-width: 1.1; }
+      .enc  { fill: #e6edf7; stroke: #000; stroke-width: 1.1; }
+      .dec  { fill: #f8eedd; stroke: #000; stroke-width: 1.1; }
+      .join { fill: #e7f2e6; stroke: #000; stroke-width: 1.1; }
+      .grp  { fill: none; stroke: #000; stroke-width: 0.9; stroke-dasharray: 5 3; }
+      .l    { stroke: #000; stroke-width: 1.1; fill: none; marker-end: url(#a); }
+      .ld   { stroke: #000; stroke-width: 1; fill: none; stroke-dasharray: 4 3; marker-end: url(#a); }
+      .rule { stroke: #000; stroke-width: 1.2; }
+      .thin { stroke: #000; stroke-width: 0.6; }
+      text  { fill: #000; }
+      .t    { font-size: 15px; }
+      .h    { font-size: 15px; font-weight: bold; }
+      .s    { font-size: 13px; }
+      .m    { font-size: 15px; font-style: italic; }
+      .i    { font-style: italic; }
+      .sub  { font-size: 10.5px; }
+      .cap  { font-size: 14.5px; }
     </style>
   </defs>
-  <rect class="bg" x="0" y="0" width="800" height="800" rx="14"/>
+  <rect class="bg" x="0" y="0" width="940" height="740"/>
 
-  <!-- 1 audio -->
-  <rect class="code" x="60" y="24" width="400" height="56" rx="10"/>
-  <text class="t" x="260" y="48" text-anchor="middle">Audio</text>
-  <text class="s" x="260" y="68" text-anchor="middle">a file or a live microphone, any sample rate</text>
-  <path class="line" d="M260 80 V104"/>
+  <!-- ============ output and search ============ -->
+  <text class="m" x="450" y="35" text-anchor="middle">P<tspan class="t" font-style="normal">(</tspan>k<tspan class="t" font-style="normal"> | </tspan>t, u<tspan class="t" font-style="normal">)</tspan></text>
+  <path class="l" d="M450 72 V42"/>
+  <path class="l" d="M498 30 H628"/>
+  <rect class="b" x="630" y="16" width="220" height="28"/>
+  <text class="t" x="740" y="35" text-anchor="middle">Greedy / beam search</text>
+  <path class="l" d="M850 30 H884"/>
+  <text class="t" x="890" y="35">text</text>
 
-  <!-- 2 resample -->
-  <rect class="code" x="60" y="106" width="400" height="56" rx="10"/>
-  <text class="t" x="260" y="130" text-anchor="middle">Resample</text>
-  <text class="s" x="260" y="150" text-anchor="middle">to 16 kHz mono</text>
-  <text class="f" x="476" y="139">resample.py</text>
-  <path class="line" d="M260 162 V186"/>
+  <!-- feedback to the decoder -->
+  <path class="ld" d="M820 44 V376 H712"/>
+  <text class="s i" x="826" y="200">emitted</text>
+  <text class="s i" x="826" y="216">token</text>
 
-  <!-- 3 features -->
-  <rect class="code" x="60" y="188" width="400" height="56" rx="10"/>
-  <text class="t" x="260" y="212" text-anchor="middle">Features</text>
-  <text class="s" x="260" y="232" text-anchor="middle">80 log-mel bands, one frame every 10 ms</text>
-  <text class="f" x="476" y="221">features.py</text>
-  <path class="line" d="M260 244 V268"/>
+  <!-- ============ joiner ============ -->
+  <rect class="grp" x="306" y="62" width="298" height="126"/>
+  <text class="h" x="316" y="82">Joiner</text>
+  <rect class="join" x="385" y="72" width="130" height="26"/>
+  <text class="t" x="450" y="90" text-anchor="middle">Linear + softmax</text>
+  <path class="l" d="M450 120 V98"/>
+  <rect class="join" x="420" y="120" width="60" height="22"/>
+  <text class="t" x="450" y="136" text-anchor="middle">tanh</text>
+  <path class="l" d="M450 158 V142"/>
+  <circle class="b" cx="450" cy="168" r="10"/>
+  <path class="thin" d="M444 168 H456 M450 162 V174" stroke-width="1.1"/>
+  <rect class="join" x="318" y="156" width="74" height="24"/>
+  <text class="t" x="355" y="173" text-anchor="middle">Linear</text>
+  <path class="l" d="M392 168 H440"/>
+  <rect class="join" x="508" y="156" width="80" height="24"/>
+  <text class="t" x="548" y="173" text-anchor="middle">Linear</text>
+  <path class="l" d="M508 168 H460"/>
 
-  <!-- 4 encoder -->
-  <rect class="onnx" x="60" y="270" width="400" height="112" rx="10"/>
-  <text class="t" x="260" y="296" text-anchor="middle">Streaming encoder</text>
-  <text class="s" x="260" y="318" text-anchor="middle">Zipformer, 6 stages of 2 layers</text>
-  <text class="s" x="260" y="338" text-anchor="middle">reads 320 ms at a time and remembers what came before</text>
-  <text class="s" x="260" y="358" text-anchor="middle">output: one vector for every 40 ms of audio</text>
-  <text class="f" x="476" y="322">encoder.onnx</text>
-  <text class="n" x="476" y="340">about 24 M parameters</text>
-  <text class="n" x="476" y="357">in total</text>
-  <path class="line" d="M260 382 V418"/>
+  <!-- ============ encoder ============ -->
+  <rect class="grp" x="70" y="204" width="392" height="352"/>
+  <text class="h" transform="translate(90 380) rotate(-90)" text-anchor="middle">Streaming Zipformer encoder</text>
 
-  <!-- 5 joiner + decoder -->
-  <rect class="onnx" x="60" y="420" width="400" height="76" rx="10"/>
-  <text class="t" x="260" y="446" text-anchor="middle">Joiner</text>
-  <text class="s" x="260" y="466" text-anchor="middle">combines both vectors and scores every token:</text>
-  <text class="s" x="260" y="484" text-anchor="middle">500 word pieces, plus "nothing on this frame"</text>
-  <text class="f" x="72" y="512">joiner.onnx</text>
+  <path class="l" d="M240 214 V168 H318"/>
+  <text class="m" x="250" y="196">f<tspan class="sub" dy="4">t</tspan><tspan class="s" font-style="normal" dy="-4"> ∈ ℝ</tspan><tspan class="sub" dy="-5">D</tspan><tspan class="sub" dy="3">enc</tspan></text>
 
-  <rect class="onnx" x="530" y="420" width="230" height="76" rx="10"/>
-  <text class="t" x="645" y="446" text-anchor="middle">Decoder</text>
-  <text class="s" x="645" y="466" text-anchor="middle">summarises the last</text>
-  <text class="s" x="645" y="484" text-anchor="middle">2 tokens written</text>
-  <text class="f" x="760" y="512" text-anchor="end">decoder.onnx</text>
-  <path class="line" d="M530 458 H462"/>
+  <rect class="enc" x="160" y="214" width="160" height="26"/>
+  <text class="t" x="240" y="232" text-anchor="middle">Downsample ÷2</text>
+  <text class="s" x="372" y="231">25 Hz</text>
+  <path class="l" d="M240 262 V240"/>
 
-  <path class="line" d="M260 496 V546"/>
+  <rect class="enc" x="140" y="262" width="200" height="28"/>
+  <text class="t" x="240" y="281" text-anchor="middle">Zipformer stack 6</text>
+  <text class="s" x="372" y="281">25 Hz</text>
+  <path class="l" d="M240 304 V290"/>
 
-  <!-- 6 search -->
-  <rect class="code" x="60" y="548" width="400" height="92" rx="10"/>
-  <text class="t" x="260" y="574" text-anchor="middle">Search</text>
-  <text class="s" x="260" y="596" text-anchor="middle">greedy, or beam search that keeps the 4 best guesses</text>
-  <text class="s" x="260" y="616" text-anchor="middle">optional: blank penalty, hotwords</text>
-  <text class="f" x="476" y="590">engine.py</text>
-  <text class="f" x="476" y="608">hotwords.py</text>
+  <rect class="enc" x="160" y="304" width="160" height="28"/>
+  <text class="t" x="240" y="323" text-anchor="middle">Zipformer stack 5</text>
+  <text class="s" x="372" y="323">12.5 Hz</text>
+  <path class="l" d="M240 346 V332"/>
 
-  <!-- feedback: search -> decoder -->
-  <path class="line" d="M460 628 H645 V498"/>
-  <text class="n" x="655" y="566">the token just</text>
-  <text class="n" x="655" y="583">written goes back</text>
-  <text class="n" x="655" y="600">to the decoder</text>
+  <rect class="enc" x="180" y="346" width="120" height="28"/>
+  <text class="t" x="240" y="365" text-anchor="middle">Zipformer stack 4</text>
+  <text class="s" x="372" y="365">6.25 Hz</text>
+  <path class="l" d="M240 388 V374"/>
 
-  <path class="line" d="M260 640 V664"/>
+  <rect class="enc" x="160" y="388" width="160" height="28"/>
+  <text class="t" x="240" y="407" text-anchor="middle">Zipformer stack 3</text>
+  <text class="s" x="372" y="407">12.5 Hz</text>
+  <path class="l" d="M240 430 V416"/>
 
-  <!-- 7 text -->
-  <rect class="out" x="60" y="666" width="400" height="56" rx="10"/>
-  <text class="t" x="260" y="690" text-anchor="middle">Text</text>
-  <text class="s" x="260" y="710" text-anchor="middle">grows while the person is still speaking</text>
+  <rect class="enc" x="140" y="430" width="200" height="28"/>
+  <text class="t" x="240" y="449" text-anchor="middle">Zipformer stack 2</text>
+  <text class="s" x="372" y="449">25 Hz</text>
+  <path class="l" d="M240 472 V458"/>
 
-  <!-- legend -->
-  <rect class="onnx" x="60" y="752" width="18" height="18" rx="4"/>
-  <text class="n" x="86" y="766">the three model files (ONNX)</text>
-  <rect class="code" x="290" y="752" width="18" height="18" rx="4"/>
-  <text class="n" x="316" y="766">Python code in kiri_asr/model/</text>
-  <rect class="out" x="540" y="752" width="18" height="18" rx="4"/>
-  <text class="n" x="566" y="766">the result</text>
+  <rect class="enc" x="120" y="472" width="240" height="28"/>
+  <text class="t" x="240" y="491" text-anchor="middle">Zipformer stack 1</text>
+  <text class="s" x="372" y="491">50 Hz</text>
+  <path class="l" d="M240 520 V500"/>
+
+  <rect class="enc" x="120" y="520" width="240" height="26"/>
+  <text class="t" x="240" y="538" text-anchor="middle">Conv2d subsampling</text>
+  <text class="s" x="372" y="537">50 Hz</text>
+
+  <!-- front end -->
+  <path class="l" d="M240 578 V546"/>
+  <rect class="b" x="150" y="578" width="180" height="26"/>
+  <text class="t" x="240" y="596" text-anchor="middle">Log-mel filterbank</text>
+  <text class="s" x="372" y="595">80-d · 100 Hz</text>
+  <path class="l" d="M240 634 V604"/>
+  <text class="m" x="240" y="652" text-anchor="middle">x<tspan class="t" font-style="normal">  (16 kHz waveform)</tspan></text>
+
+  <!-- auxiliary CTC head -->
+  <path class="ld" d="M240 190 H130 V128"/>
+  <rect class="b" x="60" y="100" width="140" height="28" stroke-dasharray="4 3"/>
+  <text class="t" x="130" y="119" text-anchor="middle">CTC head</text>
+  <text class="s i" x="130" y="92" text-anchor="middle">auxiliary, unused at inference</text>
+
+  <!-- ============ decoder ============ -->
+  <rect class="grp" x="556" y="204" width="230" height="138"/>
+  <text class="h" transform="translate(770 273) rotate(90)" text-anchor="middle">Stateless decoder</text>
+  <path class="l" d="M656 224 V168 H588"/>
+  <text class="m" x="666" y="196">g<tspan class="sub" dy="4">u</tspan><tspan class="s" font-style="normal" dy="-4"> ∈ ℝ</tspan><tspan class="sub" dy="-5">D</tspan><tspan class="sub" dy="3">dec</tspan></text>
+  <rect class="dec" x="576" y="224" width="160" height="26"/>
+  <text class="t" x="656" y="242" text-anchor="middle">Conv1d (<tspan class="i">k</tspan> = 2) + ReLU</text>
+  <path class="l" d="M656 296 V250"/>
+  <rect class="dec" x="576" y="296" width="160" height="26"/>
+  <text class="t" x="656" y="314" text-anchor="middle">Embedding</text>
+  <path class="l" d="M656 364 V322"/>
+  <text class="m" x="656" y="382" text-anchor="middle">y<tspan class="sub" dy="4">u−2</tspan><tspan dy="-4">, y</tspan><tspan class="sub" dy="4">u−1</tspan></text>
+
+  <!-- ============ configuration table ============ -->
+  <text class="h" x="540" y="432">Common to all model sizes</text>
+  <path class="rule" d="M540 442 H880"/>
+  <text class="s" x="548" y="461">Input features</text>            <text class="s" x="700" y="461">80-d log-mel, 100 Hz</text>
+  <text class="s" x="548" y="481">Encoder output rate</text>       <text class="s" x="700" y="481">25 Hz (40 ms)</text>
+  <text class="s" x="548" y="501">Chunk / left context</text>      <text class="s" x="700" y="501">320 ms / 2.56 s</text>
+  <text class="s" x="548" y="521">Decoder context</text>           <text class="s" x="700" y="521">2 tokens</text>
+  <text class="s" x="548" y="541">Output units</text>              <text class="s" x="700" y="541">BPE pieces + blank</text>
+  <path class="thin" d="M540 550 H880"/>
+  <text class="h" x="540" y="574">Set by the model size</text>
+  <path class="thin" d="M540 582 H880"/>
+  <text class="s" x="548" y="601">Layers per stack, stack widths, feed-forward widths,</text>
+  <text class="s" x="548" y="619"><tspan class="i">D</tspan><tspan class="sub" dy="3">enc</tspan><tspan dy="-3">, </tspan><tspan class="i">D</tspan><tspan class="sub" dy="3">dec</tspan><tspan dy="-3">, joiner width</tspan></text>
+  <path class="rule" d="M540 630 H880"/>
+
+  <!-- ============ caption ============ -->
+  <text class="cap" x="470" y="694" text-anchor="middle"><tspan font-weight="bold">Figure 1.</tspan> Architecture of Kiri ASR, a streaming transducer with a causal Zipformer encoder.</text>
+  <text class="cap" x="470" y="714" text-anchor="middle">Box widths in the encoder indicate the frame rate of each stack; the dashed arrow feeds each emitted token back.</text>
 </svg>

@@ -208,7 +208,7 @@ its model card on Hugging Face.
 
 ## How it works
 
-![Kiri ASR architecture: audio, resampling, features, streaming encoder, joiner and decoder, search, text](docs/architecture.svg)
+![Figure 1. Architecture of Kiri ASR: log-mel features, a streaming Zipformer encoder of six stacks, a stateless decoder, a joiner and a search step that feeds each token back](docs/architecture.svg)
 
 Kiri ASR is a streaming transducer. Audio is cut into short frames and described by 80
 numbers each. The **encoder** reads those frames 320 ms at a time, keeping a memory of
@@ -218,8 +218,9 @@ last two tokens written, and scores every possible next token, including "nothin
 A **search** step picks the tokens, and each one it writes is fed back to the decoder.
 Because nothing needs to see the end of the recording, text appears while you speak.
 
-The whole model is about 24 million parameters, small enough to run faster than real time
-on one CPU core.
+Every model size shares this design; sizes differ only in how many layers each encoder
+stack has and how wide they are. The current release is the small model, about 24 million
+parameters, which runs faster than real time on one CPU core.
 
 ## What is inside
 
