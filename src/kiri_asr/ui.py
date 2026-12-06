@@ -33,7 +33,7 @@ def create_app(asr, model_name: str = ""):
     @app.get("/info")
     def info():
         return JSONResponse(dict(model=model_name, precision=getattr(asr, "precision", ""), sample_rate=asr.sample_rate,
-                                 hotwords=getattr(asr, "decoding_method", "") == "modified_beam_search"))
+                                 decoding_method=getattr(asr, "decoding_method", "greedy_search")))
 
     @app.websocket("/ws")
     async def ws(sock: WebSocket):
@@ -57,7 +57,8 @@ def create_app(asr, model_name: str = ""):
                         words = [str(w) for w in (cmd.get("hotwords") or []) if str(w).strip()][:500]
                         try:
                             stream = asr.create_stream(hotwords=words if "hotwords" in cmd else None,
-                                                       hotwords_score=float(cmd.get("hotwords_score") or 3.0))
+                                                       hotwords_score=float(cmd.get("hotwords_score") or 3.0),
+                                                       decoding_method=cmd.get("decoding_method") or None)
                         except ValueError as e:
                             await sock.send_text(json.dumps(dict(type="error", message=str(e))))
                             stream = None

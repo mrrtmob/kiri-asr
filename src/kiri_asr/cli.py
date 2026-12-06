@@ -64,7 +64,6 @@ def main(argv=None) -> int:
         try:
             serve(asr, host=args.host, port=args.port, open_browser=not args.no_browser,
                   model_name=f"{Path(args.model).name if args.model else (args.hub or default_repo())} · {args.precision}"
-                             + (" · beam" if args.decoding_method == "modified_beam_search" else "")
                              + (f" · blank penalty {args.blank_penalty:g}" if args.blank_penalty else ""))
         except ImportError as e:
             print(f"kiri-asr: {e}", file=sys.stderr)

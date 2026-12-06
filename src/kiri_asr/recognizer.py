@@ -71,7 +71,8 @@ def download_model(repo_id: Optional[str] = None, precision: str = "fp32", revis
     except ImportError as e:
         raise ImportError("Downloading a model needs huggingface_hub: pip install huggingface_hub") from e
     # fetch only the files for the chosen precision
-    allow = ["*.int8.onnx" if precision == "int8" else "*.onnx", "tokens.txt", "bpe.model"]
+    # config.json is small; the Hub counts a model download by requests for it
+    allow = ["*.int8.onnx" if precision == "int8" else "*.onnx", "tokens.txt", "bpe.model", "config.json"]
     ignore = None if precision == "int8" else ["*.int8.onnx", "*.fp16.onnx"]
     try:
         return Path(snapshot_download(repo_id, revision=revision, allow_patterns=allow, ignore_patterns=ignore))
@@ -145,10 +146,10 @@ def _to_mono_float32(samples) -> np.ndarray:
 class Stream:
     """A live recognition stream. Feed audio as it arrives, read ``text`` any time."""
 
-    def __init__(self, asr: "KiriASR", context_graph=None, skipped_hotwords=()):
+    def __init__(self, asr: "KiriASR", context_graph=None, skipped_hotwords=(), decoding_method: Optional[str] = None):
         self._asr = asr
         self._rec = asr._recognizer
-        self._stream = self._rec.create_stream(context_graph)
+        self._stream = self._rec.create_stream(context_graph, decoding_method)
         self.skipped_hotwords = list(skipped_hotwords)   # hotwords with characters the model cannot write
         self._segments: List[Segment] = []
         self._fed = 0.0           # seconds of audio received
@@ -293,14 +294,14 @@ class KiriASR:
         """Load a model folder from a Hugging Face Hub repo."""
         return cls(download_model(repo_id, kwargs.get("precision", "fp32"), revision), **kwargs)
 
-    def _hotword_graph(self, lines, score):
+    def _hotword_graph(self, lines, score, decoding_method=None):
         """(graph or None, parsed hotwords, skipped ones) for a list of hotword lines."""
         from .model.hotwords import Tokenizer, build_graph, parse_hotwords
 
         parsed = parse_hotwords(lines or [], score)
         if not parsed:
             return None, [], []
-        if self.decoding_method != "modified_beam_search":
+        if (decoding_method or self.decoding_method) != "modified_beam_search":
             raise ValueError("hotwords need decoding_method='modified_beam_search'")
         if self._tokenizer is None:
             bpe = self.model_dir / "bpe.model"
@@ -308,13 +309,18 @@ class KiriASR:
         graph, skipped = build_graph(parsed, self._tokenizer, normalize_text)
         return (graph if graph.num_phrases else None), parsed, skipped
 
-    def create_stream(self, hotwords: Optional[Iterable[str]] = None, hotwords_score: Optional[float] = None) -> Stream:
+    def create_stream(self, hotwords: Optional[Iterable[str]] = None, hotwords_score: Optional[float] = None,
+                      decoding_method: Optional[str] = None) -> Stream:
         """A new live stream. ``hotwords`` gives this stream its own list instead of the
-        recogniser's; an empty list switches them off for this stream."""
+        recogniser's; an empty list switches them off for this stream. ``decoding_method``
+        picks the search for this stream only; greedy search uses no hotwords."""
+        method = decoding_method or self.decoding_method
+        if method == "greedy_search" and not hotwords:
+            return Stream(self, _NO_HOTWORDS, decoding_method=method)
         if hotwords is None:
-            return Stream(self, skipped_hotwords=self.skipped_hotwords)
-        graph, _, skipped = self._hotword_graph(list(hotwords), self.hotwords_score if hotwords_score is None else hotwords_score)
-        return Stream(self, graph if graph is not None else _NO_HOTWORDS, skipped)
+            return Stream(self, skipped_hotwords=self.skipped_hotwords, decoding_method=method)
+        graph, _, skipped = self._hotword_graph(list(hotwords), self.hotwords_score if hotwords_score is None else hotwords_score, method)
+        return Stream(self, graph if graph is not None else _NO_HOTWORDS, skipped, method)
 
     def transcribe(self, audio, sample_rate: Optional[int] = None, chunk_seconds: float = 1.0) -> Result:
         """Transcribe a file path or an array of samples.

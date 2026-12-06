@@ -69,6 +69,11 @@
   details.hot select { font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px;
                        background: var(--bg); color: var(--ink); }
   #hot-note { font-size: 13px; }
+  .decode { margin-top: 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; font-size: 14px; color: var(--muted); }
+  .decode label { font-weight: 600; color: inherit; }
+  .decode select { font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--bg); color: var(--ink); }
+  .decode select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -99,6 +104,15 @@
       <canvas id="meter" width="600" height="88"></canvas>
     </div>
   </section>
+
+  <div class="decode">
+    <label for="method">Decoding</label>
+    <select id="method">
+      <option value="modified_beam_search">Beam search (more accurate)</option>
+      <option value="greedy_search">Greedy (faster)</option>
+    </select>
+    <small>Applies to the next file or recording.</small>
+  </div>
 
   <details class="hot" id="hot-box" hidden>
     <summary>Hotwords <small id="hot-count"></small></summary>
@@ -137,8 +151,18 @@ let ws = null, busy = false;
 
 fetch("/info").then(r => r.json()).then(i => {
   $("model").textContent = [i.model, i.precision].filter(Boolean).join(" · ");
-  $("hot-box").hidden = !i.hotwords;      // hotwords need beam search
+  let m = i.decoding_method || "greedy_search";
+  try { m = localStorage.getItem("kiri-asr-method") || m; } catch (e) {}
+  $("method").value = m;
+  methodChanged();
 }).catch(() => {});
+function methodChanged() {
+  $("hot-box").hidden = $("method").value !== "modified_beam_search";      // hotwords need beam search
+}
+$("method").addEventListener("change", () => {
+  try { localStorage.setItem("kiri-asr-method", $("method").value); } catch (e) {}
+  methodChanged();
+});
 
 // ---- hotwords ----------------------------------------------------------------
 function hotwords() { return $("hot").value.split("\n").map(s => s.trim()).filter(Boolean); }
@@ -186,7 +210,7 @@ function connect(sampleRate) {
     const s = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
     s.binaryType = "arraybuffer";
     s.onopen = () => {
-      const start = { type: "start", sample_rate: sampleRate };
+      const start = { type: "start", sample_rate: sampleRate, decoding_method: $("method").value };
       if (!$("hot-box").hidden) { start.hotwords = hotwords(); start.hotwords_score = Number($("hot-score").value); }
       $("hot-note").textContent = "";
       s.send(JSON.stringify(start)); resolve(s);

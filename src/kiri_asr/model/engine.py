@@ -44,8 +44,10 @@ def load_tokens(path) -> List[str]:
 class Stream:
     """State of one audio stream: buffered features, encoder memory, hypotheses."""
 
-    def __init__(self, rec: "Recognizer", context_graph=None):
+    def __init__(self, rec: "Recognizer", context_graph=None, decoding_method: Optional[str] = None):
         self._rec = rec
+        # search used for this stream; by default the one the recogniser was created with
+        self.decoding_method = decoding_method or rec.decoding_method
         # hotwords of this stream; by default the ones the recogniser was created with
         self.context_graph = (context_graph or None) if context_graph is not None else rec.context_graph
         self._resampler: Optional[Resampler] = None
@@ -151,10 +153,15 @@ class Recognizer:
         return self.joiner.run(None, {"encoder_out": np.repeat(enc_frame[None], len(dec), 0), "decoder_out": dec})[0]
 
     # ---- the stream API -----------------------------------------------------------
-    def create_stream(self, context_graph=None) -> Stream:
-        if context_graph and self.decoding_method != "modified_beam_search":
+    def create_stream(self, context_graph=None, decoding_method: Optional[str] = None) -> Stream:
+        method = decoding_method or self.decoding_method
+        if method not in ("greedy_search", "modified_beam_search"):
+            raise ValueError(f"decoding_method must be 'greedy_search' or 'modified_beam_search', got {method!r}")
+        if context_graph and method != "modified_beam_search":
             raise ValueError("hotwords need decoding_method='modified_beam_search'")
-        return Stream(self, context_graph)
+        if method == "greedy_search":
+            context_graph = context_graph if context_graph is not None else False   # no hotwords in greedy search
+        return Stream(self, context_graph, method)
 
     def is_ready(self, s: Stream) -> bool:
         return len(s._frames) >= self.chunk_frames
@@ -165,7 +172,7 @@ class Recognizer:
         s._frames = s._frames[self.chunk_shift:]
         out = self.encoder.run(self._enc_outputs, dict(s.enc_states, x=x[None]))
         s.enc_states = {name[len("new_"):]: v for name, v in zip(self._enc_outputs[1:], out[1:])}
-        step = self._greedy_step if self.decoding_method == "greedy_search" else self._beam_step
+        step = self._greedy_step if s.decoding_method == "greedy_search" else self._beam_step
         for frame in out[0][0]:
             step(s, frame)
             s.frames_decoded += 1
