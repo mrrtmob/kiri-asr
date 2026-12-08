@@ -55,15 +55,17 @@ class Stream:
         self._frames = np.zeros((0, NUM_MEL), np.float32)   # features not yet given to the encoder
         self.enc_states = rec._initial_states()
         self.input_done = False
+        self.frames_total = 0     # encoder frames decoded since the stream began (never reset)
         self.reset_decoding()
 
     def reset_decoding(self) -> None:
         """Start a new segment. The encoder keeps its memory of the audio so far."""
         # "no token yet" is -1 (the decoder ignores it), followed by one blank: as in training
         ctx = (-1,) * (self._rec.context_size - 1) + (BLANK,)
-        # tokens -> (log prob, trailing blank frames, position in the hotword graph or None)
+        # tokens -> (log prob, trailing blank frames, position in the hotword graph or None,
+        #            the encoder frame each token was written on, counted from the stream start)
         graph = self.context_graph
-        self.hyps: Dict[Tuple[int, ...], tuple] = {ctx: (0.0, 0, graph.root if graph else None)}
+        self.hyps: Dict[Tuple[int, ...], tuple] = {ctx: (0.0, 0, graph.root if graph else None, ())}
         self.frames_decoded = 0
 
     def accept_waveform(self, sample_rate: int, samples: np.ndarray) -> None:
@@ -176,15 +178,17 @@ class Recognizer:
         for frame in out[0][0]:
             step(s, frame)
             s.frames_decoded += 1
+            s.frames_total += 1
 
     def _greedy_step(self, s: Stream, frame: np.ndarray) -> None:
-        (toks, (lp, trailing, _)), = s.hyps.items()
+        (toks, (lp, trailing, _, frames)), = s.hyps.items()
         logits = self._joiner_logits(frame, self._decoder_out(toks[-self.context_size:])[None])[0]
         if self.blank_penalty:
             logits = logits.copy()
             logits[BLANK] -= self.blank_penalty
         y = int(logits.argmax())
-        s.hyps = {toks: (lp, trailing + 1, None)} if y == BLANK else {toks + (y,): (lp, 0, None)}
+        s.hyps = ({toks: (lp, trailing + 1, None, frames)} if y == BLANK
+                  else {toks + (y,): (lp, 0, None, frames + (s.frames_total,))})
 
     def _beam_step(self, s: Stream, frame: np.ndarray) -> None:
         """Keep the best few hypotheses; each may add at most one token per frame."""
@@ -204,27 +208,37 @@ class Recognizer:
         for i in top:
             h, y = divmod(int(i), vocab)
             k = keys[h]
-            lp, state = float(scores[h, y]), s.hyps[k][2]
+            lp, state, frames = float(scores[h, y]), s.hyps[k][2], s.hyps[k][3]
             if y == BLANK:
                 nk, trailing = k, s.hyps[k][1] + 1
             else:
-                nk, trailing = k + (y,), 0
+                nk, trailing, frames = k + (y,), 0, frames + (s.frames_total,)
                 if graph is not None:
                     bonus, state = graph.step(state, y)
                     lp += bonus
             old = new.get(nk)
-            new[nk] = (lp, trailing, state) if old is None else (float(np.logaddexp(old[0], lp)), min(old[1], trailing), state)
+            if old is None:
+                new[nk] = (lp, trailing, state, frames)
+            else:   # the same text reached two ways: add the probabilities, keep the likelier timing
+                new[nk] = (float(np.logaddexp(old[0], lp)), min(old[1], trailing), state,
+                           frames if lp > old[0] else old[3])
         s.hyps = new
 
     def get_result(self, s: Stream) -> str:
         toks = s.best()[0][self.context_size:]
         return "".join(self.tokens[t] for t in toks).replace("▁", " ").strip()
 
+    def get_tokens(self, s: Stream) -> List[Tuple[str, float]]:
+        """The tokens of the current segment with the time each was written, in seconds
+        from the start of the stream. Joined, the tokens give get_result() ("▁" is a space)."""
+        toks, value = s.best()
+        return [(self.tokens[t], f * FRAME_SECONDS) for t, f in zip(toks[self.context_size:], value[3])]
+
     def is_endpoint(self, s: Stream) -> bool:
         """A pause long enough to end the segment, or a segment that has run too long."""
         if not self.endpointing:
             return False
-        toks, (_, trailing, _state) = s.best()
+        toks, (_, trailing, _state, _frames) = s.best()
         silence = trailing * FRAME_SECONDS
         has_text = len(toks) > self.context_size
         return (silence >= self.rule1

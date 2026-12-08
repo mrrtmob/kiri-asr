@@ -41,6 +41,12 @@ Python 3.9 or newer. To get the browser test page as well:
 pip install '.[ui]'
 ```
 
+For word timestamps in Khmer, add the word splitter:
+
+```bash
+pip install '.[words]'
+```
+
 ## Quick start
 
 ### Transcribe a file
@@ -87,6 +93,32 @@ for seg in asr.transcribe("lecture.mp3").segments:
     print(f"[{seg.start:6.1f} - {seg.end:6.1f}]  {seg.text}")
 ```
 
+### Word timestamps
+
+Every result has `words`: each word with the second it starts and ends.
+
+```python
+for w in asr.transcribe("clip.wav").words:
+    print(f"{w.start:6.2f} {w.end:6.2f}  {w.text}")
+```
+
+```text
+  0.76   1.32  សំណើម
+  1.32   1.60  នៅលើ
+  1.60   1.80  ដៃ
+```
+
+A live stream has them too: read `stream.words` at any time.
+
+- Khmer is written without spaces between words, so a word splitter decides where each word ends. With
+  `pip install '.[words]'` that is [khmer-nltk](https://github.com/VietHoang1512/khmer-nltk). Without it, Khmer
+  is split only at the spaces the model writes, so a "word" can be a whole phrase. You can pass your own
+  splitter: `KiriASR(word_segmenter=my_function)`, a function from a string to a list of words.
+- Times are estimates in 40 ms steps, good for subtitles and for highlighting words as they are spoken.
+  Checked with `kiri-asr-medium` on 60 FLEURS Khmer clips against where the sound itself starts and stops: the first word began
+  within 0.2 s of the speech in 85 % of clips, and the last word ended within 0.2 s of it in 72 %.
+- `segment.tokens` has the raw data: every piece of text with the time the model wrote it.
+
 ## Command line
 
 ```bash
@@ -105,6 +137,7 @@ kiri-asr transcribe --json --segments lecture.mp3
 |---|---|
 | `--live` | print the transcript as it grows |
 | `--segments` | split at pauses, one line per segment |
+| `--words` | one line per word with its start and end time (with `--json`: a `words` list) |
 | `--json` | one JSON object per file |
 | `--threads N` | CPU threads to use |
 | `--model DIR` | use a model folder on disk instead of downloading |
@@ -174,6 +207,7 @@ listed words that nobody said. Keep the list to the terms you actually expect.
 | `hotwords_score` | `3.0` | bonus for a complete hotword: `3` gentle, `6` firm |
 | `endpointing` | `False` | split the transcript into timed segments at pauses |
 | `endpoint_silence` | `1.2` | seconds of silence that end a segment |
+| `word_segmenter` | `None` | function that splits Khmer text into words, for word timestamps. Default: khmer-nltk if installed; `False` for none |
 | `provider` | `"cpu"` | `"cpu"`, `"cuda"` or `"coreml"` |
 | `revision` | `None` | pin a branch, tag or commit of the Hugging Face repo |
 

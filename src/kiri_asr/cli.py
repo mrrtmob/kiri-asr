@@ -23,6 +23,8 @@ def main(argv=None) -> int:
     t.add_argument("--hotwords-score", type=float, default=3.0, help="3 = gentle (default), 6 = firm")
     t.add_argument("--provider", default="cpu", help="onnxruntime provider: cpu, cuda, coreml")
     t.add_argument("--segments", action="store_true", help="split at pauses and print one line per segment")
+    t.add_argument("--words", action="store_true",
+                   help="print one line per word with its start and end time (with --json: add a words list)")
     t.add_argument("--live", action="store_true", help="show the transcript growing as audio is fed")
     t.add_argument("--json", action="store_true", help="one JSON object per file")
     u = sub.add_parser("ui", help="local web page to test with file upload and the microphone")
@@ -86,9 +88,16 @@ def main(argv=None) -> int:
             status = 1
             continue
         if args.json:
-            print(json.dumps(dict(file=f, text=r.text, duration=round(r.duration, 3), rtf=round(r.rtf, 4),
-                                  segments=[dict(start=round(s.start, 2), end=round(s.end, 2), text=s.text)
-                                            for s in r.segments]), ensure_ascii=False))
+            out = dict(file=f, text=r.text, duration=round(r.duration, 3), rtf=round(r.rtf, 4),
+                       segments=[dict(start=round(s.start, 2), end=round(s.end, 2), text=s.text)
+                                 for s in r.segments])
+            if args.words:
+                out["words"] = [dict(start=w.start, end=w.end, text=w.text) for w in r.words]
+            print(json.dumps(out, ensure_ascii=False))
+        elif args.words:
+            print(f"# {f}")
+            for w in r.words:
+                print(f"[{w.start:7.2f} - {w.end:7.2f}] {w.text}")
         elif args.segments:
             print(f"# {f}")
             for s in r.segments:

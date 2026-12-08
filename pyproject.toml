@@ -24,6 +24,7 @@ dependencies = [
 
 [project.optional-dependencies]
 hub = []   # kept so "kiri-asr[hub]" still installs; huggingface_hub is a normal dependency now
+words = ["khmer-nltk>=1.6"]   # splits Khmer into words, for word timestamps
 ui = ["fastapi>=0.110", "uvicorn[standard]>=0.29"]
 dev = ["pytest>=7"]
 

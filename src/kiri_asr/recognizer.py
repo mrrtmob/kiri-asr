@@ -5,11 +5,12 @@ import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, Iterator, List, Optional, Union
+from typing import Callable, Iterable, Iterator, List, Optional, Union
 
 import numpy as np
 
 from .text import normalize_text
+from .words import Token, Word, build_words, khmernltk_segmenter
 
 PathLike = Union[str, Path]
 
@@ -40,6 +41,14 @@ class Segment:
     start: float
     end: float
     text: str
+    # (token, seconds) pairs: each piece of text with the time the model wrote it
+    tokens: List[Token] = field(default_factory=list, repr=False)
+    _segmenter: Optional[Callable] = field(default=None, repr=False, compare=False)
+
+    @property
+    def words(self) -> List[Word]:
+        """The words of this segment with start and end times (estimates, in 40 ms steps)."""
+        return build_words(self.tokens, self.start, self.end, self._segmenter)
 
 
 @dataclass
@@ -48,6 +57,11 @@ class Result:
     duration: float          # seconds of audio
     elapsed: float           # seconds spent decoding
     segments: List[Segment] = field(default_factory=list)
+
+    @property
+    def words(self) -> List[Word]:
+        """Every word with its start and end time in seconds."""
+        return [w for s in self.segments for w in s.words]
 
     @property
     def rtf(self) -> float:
@@ -185,9 +199,13 @@ class Stream:
     def _close_segment(self) -> None:
         text = self._rec.get_result(self._stream).strip()
         if text:
-            self._segments.append(Segment(self._seg_start, self._fed, text))
+            self._segments.append(self._segment(text))
         self._rec.reset(self._stream)
         self._seg_start = self._fed
+
+    def _segment(self, text: str) -> Segment:
+        return Segment(self._seg_start, self._fed, text, self._rec.get_tokens(self._stream),
+                       self._asr._segment_khmer)
 
     @property
     def partial(self) -> str:
@@ -207,6 +225,16 @@ class Stream:
         return " ".join(parts)
 
     @property
+    def words(self) -> List[Word]:
+        """Every word so far with its start and end time in seconds. The words of the
+        segment still being spoken can change as more audio arrives."""
+        words = [w for s in self._segments for w in s.words]
+        if not self._finished:
+            words += build_words(self._rec.get_tokens(self._stream), self._seg_start, self._fed,
+                                 self._asr._segment_khmer)
+        return words
+
+    @property
     def duration(self) -> float:
         return self._fed
 
@@ -220,7 +248,7 @@ class Stream:
                 self._rec.decode_stream(self._stream)
             text = self._rec.get_result(self._stream).strip()
             if text:
-                self._segments.append(Segment(self._seg_start, self._fed, text))
+                self._segments.append(self._segment(text))
             self._finished = True
         return self.text
 
@@ -242,7 +270,8 @@ class KiriASR:
                  endpointing: bool = False, endpoint_silence: float = 1.2,
                  hotwords: Optional[Iterable[str]] = None, hotwords_file: str = "", hotwords_score: float = 3.0,
                  blank_penalty: float = 0.0, revision: Optional[str] = None,
-                 model_dir: Optional[PathLike] = None):
+                 model_dir: Optional[PathLike] = None,
+                 word_segmenter: Union[None, bool, Callable[[str], Iterable[str]]] = None):
         """
         model            optional. Left out: the default Kiri ASR model is downloaded from the
                          Hugging Face Hub (once, then cached). Or a local folder with
@@ -265,6 +294,10 @@ class KiriASR:
         blank_penalty    makes the model less eager to output "nothing" on a frame, so it drops
                          fewer characters. 0 = off. In our test, 1.5 with
                          modified_beam_search lowered test CER from 22.2 % to 18.2 %.
+        word_segmenter   used for word timestamps (``.words``): a function that splits Khmer text
+                         without spaces into a list of words. Left out: khmer-nltk when it is
+                         installed (``pip install "kiri-asr[words]"``). ``False``: none, so
+                         Khmer is split only at the spaces the model writes.
         """
         from .model import Recognizer
 
@@ -274,6 +307,7 @@ class KiriASR:
         self.decoding_method = decoding_method
         self.hotwords_score = hotwords_score
         self._tokenizer = None
+        self._word_segmenter = word_segmenter
         lines = list(hotwords or [])
         if hotwords_file:
             with open(hotwords_file, encoding="utf-8") as f:
@@ -293,6 +327,19 @@ class KiriASR:
     def from_pretrained(cls, repo_id: str, revision: Optional[str] = None, **kwargs) -> "KiriASR":
         """Load a model folder from a Hugging Face Hub repo."""
         return cls(download_model(repo_id, kwargs.get("precision", "fp32"), revision), **kwargs)
+
+    def _segment_khmer(self, text: str):
+        """Split a stretch of Khmer into words; None when there is no segmenter."""
+        seg = self._word_segmenter
+        if seg is None:                            # first use: look for khmer-nltk
+            seg = khmernltk_segmenter() or False
+            if seg is False:
+                import warnings
+                warnings.warn("Khmer word timestamps: no word segmenter is installed, so Khmer text is "
+                              "split only at spaces. Install one with: pip install \"kiri-asr[words]\"",
+                              stacklevel=3)
+            self._word_segmenter = seg
+        return seg(text) if seg else None
 
     def _hotword_graph(self, lines, score, decoding_method=None):
         """(graph or None, parsed hotwords, skipped ones) for a list of hotword lines."""

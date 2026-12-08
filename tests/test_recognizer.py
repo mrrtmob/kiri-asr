@@ -87,6 +87,30 @@ def test_stream_api():
 
 
 @needs_model
+@pytest.mark.parametrize("method", ["greedy_search", "modified_beam_search"])
+def test_word_timestamps(method):
+    import soundfile as sf
+
+    samples, sr = sf.read(WAV, dtype="float32", always_2d=True)
+    samples = np.concatenate([samples.mean(axis=1), np.zeros(2 * sr, np.float32), samples.mean(axis=1)])
+    asr = KiriASR(MODEL, decoding_method=method, endpointing=True, word_segmenter=False)
+    stream = asr.create_stream()
+    for i in range(0, len(samples), sr // 10):
+        stream.feed(samples[i:i + sr // 10], sr)
+        live = stream.words                                              # readable while audio arrives
+        assert all(w.end <= stream.duration + 1e-6 for w in live)
+    stream.finish()
+    assert len(stream.segments) >= 2                                     # the 2 s pause splits the audio
+    words = stream.words
+    assert "".join(w.text for w in words) == stream.text.replace(" ", "")
+    assert all(0 <= w.start < w.end <= stream.duration for w in words)
+    assert all(b.start >= a.end for a, b in zip(words, words[1:]))
+    for seg in stream.segments:                                          # times count from the stream start
+        assert all(seg.start <= w.start and w.end <= seg.end for w in seg.words)
+        assert "".join(p for p, _ in seg.tokens).replace("\u2581", " ").strip() == seg.text
+
+
+@needs_model
 def test_hotwords_run_and_need_beam_search():
     with pytest.raises(ValueError, match="modified_beam_search"):
         KiriASR(MODEL, hotwords=["សៀមរាប"])
