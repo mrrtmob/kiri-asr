@@ -5,8 +5,8 @@ is built from the tokens that spell it:
 
   * text is split at spaces, and where Khmer script meets Latin letters or digits;
   * a stretch of Khmer has no spaces between its words, so it goes through a Khmer word
-    segmenter (khmer-nltk when it is installed: ``pip install "kiri-asr[words]"``). Without
-    one, a stretch of Khmer between two spaces stays one unit;
+    splitter (kiri_asr.khmer_words, or one you pass in). Without one, a stretch of Khmer
+    between two spaces stays one unit;
   * punctuation stays with the word before it.
 
 Times are estimates in 40 ms steps. A token is written once the model has heard it, so a
@@ -42,21 +42,6 @@ def is_khmer(ch: str) -> bool:
 
 def _is_punct(ch: str) -> bool:
     return unicodedata.category(ch)[0] in "PS"
-
-
-def khmernltk_segmenter() -> Optional[Segmenter]:
-    """The khmer-nltk word segmenter, or None when the package is not installed."""
-    import logging
-    was = logging.root.manager.disable
-    logging.disable(logging.INFO)                  # it logs "Loaded model ..." to the console on import
-    try:
-        from khmernltk import word_tokenize
-    except ImportError:
-        return None
-    finally:
-        logging.disable(was)
-    logging.getLogger("khmer-nltk").setLevel(logging.WARNING)
-    return lambda text: word_tokenize(text, return_tokens=True)
 
 
 def _char_times(tokens: Sequence[Token], start: float, end: float):

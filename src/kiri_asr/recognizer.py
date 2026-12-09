@@ -10,7 +10,7 @@ from typing import Callable, Iterable, Iterator, List, Optional, Union
 import numpy as np
 
 from .text import normalize_text
-from .words import Token, Word, build_words, khmernltk_segmenter
+from .words import Token, Word, build_words
 
 PathLike = Union[str, Path]
 
@@ -295,9 +295,9 @@ class KiriASR:
                          fewer characters. 0 = off. In our test, 1.5 with
                          modified_beam_search lowered test CER from 22.2 % to 18.2 %.
         word_segmenter   used for word timestamps (``.words``): a function that splits Khmer text
-                         without spaces into a list of words. Left out: khmer-nltk when it is
-                         installed (``pip install "kiri-asr[words]"``). ``False``: none, so
-                         Khmer is split only at the spaces the model writes.
+                         without spaces into a list of words. Left out: the built-in splitter
+                         (``kiri_asr.split_words``). ``False``: none, so Khmer is split only at
+                         the spaces the model writes.
         """
         from .model import Recognizer
 
@@ -331,14 +331,9 @@ class KiriASR:
     def _segment_khmer(self, text: str):
         """Split a stretch of Khmer into words; None when there is no segmenter."""
         seg = self._word_segmenter
-        if seg is None:                            # first use: look for khmer-nltk
-            seg = khmernltk_segmenter() or False
-            if seg is False:
-                import warnings
-                warnings.warn("Khmer word timestamps: no word segmenter is installed, so Khmer text is "
-                              "split only at spaces. Install one with: pip install \"kiri-asr[words]\"",
-                              stacklevel=3)
-            self._word_segmenter = seg
+        if seg is None:                            # first use: the built-in splitter
+            from .khmer_words import split_words
+            seg = self._word_segmenter = split_words
         return seg(text) if seg else None
 
     def _hotword_graph(self, lines, score, decoding_method=None):

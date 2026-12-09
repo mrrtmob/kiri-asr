@@ -9,7 +9,7 @@ description = "Kiri ASR, community version: real-time Khmer speech recognition, 
 readme = "README.md"
 requires-python = ">=3.9"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE"]
 keywords = ["khmer", "asr", "speech-recognition", "streaming", "kiritts"]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -24,7 +24,6 @@ dependencies = [
 
 [project.optional-dependencies]
 hub = []   # kept so "kiri-asr[hub]" still installs; huggingface_hub is a normal dependency now
-words = ["khmer-nltk>=1.6"]   # splits Khmer into words, for word timestamps
 ui = ["fastapi>=0.110", "uvicorn[standard]>=0.29"]
 dev = ["pytest>=7"]
 
