@@ -13,10 +13,13 @@ from pathlib import Path
 
 import numpy as np
 
+from .languages import LANGUAGES
+
 _PAGE = Path(__file__).with_name("ui.html")
 
 
-def create_app(asr, model_name: str = ""):
+def create_app(asr, model_name: str = "", languages=(), load=None):
+    """languages: codes the page can choose from; load(code) returns the recogniser for one of them."""
     try:
         from fastapi import FastAPI, WebSocket, WebSocketDisconnect
         from fastapi.responses import HTMLResponse, JSONResponse
@@ -25,6 +28,18 @@ def create_app(asr, model_name: str = ""):
 
     app = FastAPI(title="Kiri ASR")
     lock = asyncio.Lock()   # one decode at a time: the recognizer is shared
+    first = getattr(asr, "language", None)
+    loaded = {first: asr}
+
+    async def recognizer(code):
+        if not code or code == first:
+            return asr
+        if load is None or code not in languages:
+            raise ValueError(f"No model for the language {code!r}")
+        async with lock:
+            if code not in loaded:
+                loaded[code] = await asyncio.to_thread(load, code)
+        return loaded[code]
 
     @app.get("/")
     def index():
@@ -32,7 +47,8 @@ def create_app(asr, model_name: str = ""):
 
     @app.get("/info")
     def info():
-        return JSONResponse(dict(model=model_name, precision=getattr(asr, "precision", ""), sample_rate=asr.sample_rate,
+        return JSONResponse(dict(language=first, languages=[dict(code=c, name=LANGUAGES[c][0]) for c in languages],
+                                 model=model_name, precision=getattr(asr, "precision", ""), sample_rate=asr.sample_rate,
                                  decoding_method=getattr(asr, "decoding_method", "greedy_search")))
 
     @app.websocket("/ws")
@@ -42,7 +58,7 @@ def create_app(asr, model_name: str = ""):
 
         async def send(kind, **extra):
             await sock.send_text(json.dumps(dict(
-                type=kind, text=stream.text, duration=round(stream.duration, 2),
+                type=kind, text=stream.text, separator=stream.separator, duration=round(stream.duration, 2),
                 segments=[dict(start=round(s.start, 2), end=round(s.end, 2), text=s.text) for s in stream.segments],
                 **extra), ensure_ascii=False))
 
@@ -56,10 +72,12 @@ def create_app(asr, model_name: str = ""):
                     if cmd.get("type") == "start":
                         words = [str(w) for w in (cmd.get("hotwords") or []) if str(w).strip()][:500]
                         try:
-                            stream = asr.create_stream(hotwords=words if "hotwords" in cmd else None,
-                                                       hotwords_score=float(cmd.get("hotwords_score") or 3.0),
-                                                       decoding_method=cmd.get("decoding_method") or None)
-                        except ValueError as e:
+                            stream = None
+                            chosen = await recognizer(cmd.get("language"))
+                            stream = chosen.create_stream(hotwords=words if "hotwords" in cmd else None,
+                                                          hotwords_score=float(cmd.get("hotwords_score") or 3.0),
+                                                          decoding_method=cmd.get("decoding_method") or None)
+                        except (ValueError, FileNotFoundError) as e:
                             await sock.send_text(json.dumps(dict(type="error", message=str(e))))
                             stream = None
                             continue
@@ -91,12 +109,13 @@ def create_app(asr, model_name: str = ""):
     return app
 
 
-def serve(asr, host: str = "127.0.0.1", port: int = 8790, model_name: str = "", open_browser: bool = True):
+def serve(asr, host: str = "127.0.0.1", port: int = 8790, model_name: str = "", open_browser: bool = True,
+          languages=(), load=None):
     try:
         import uvicorn
     except ImportError as e:  # pragma: no cover
         raise ImportError("The test page needs extra packages: pip install 'kiri-asr[ui]'") from e
-    app = create_app(asr, model_name)
+    app = create_app(asr, model_name, languages, load)
     url = f"http://{'localhost' if host in ('127.0.0.1', '0.0.0.0') else host}:{port}"
     print(f"Kiri ASR test page: {url}   (Ctrl+C to stop)")
     if open_browser:

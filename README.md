@@ -8,7 +8,7 @@ GPU, and keeps working offline once the model is downloaded.
 This is the **community version**, shared freely for everyone to use and build on. For
 production use, the **Pro version** lives at [kiritts.com](https://www.kiritts.com).
 
-- **Model:** [mrrtmob/kiri-asr-small](https://huggingface.co/mrrtmob/kiri-asr-small) on Hugging Face
+- **Model:** [kiritts/kiri-asr-medium](https://huggingface.co/kiritts/kiri-asr-medium) on Hugging Face
 - **JavaScript version:** `kiri-asr-js`, the same model in the browser and on Node
 
 ```python
@@ -87,6 +87,23 @@ for seg in asr.transcribe("lecture.mp3").segments:
     print(f"[{seg.start:6.1f} - {seg.end:6.1f}]  {seg.text}")
 ```
 
+### Languages
+
+Khmer is the default. Choose another language with `language`:
+
+```python
+asr = KiriASR(language="en")               # "km", "en", "zh" or "vi" ("vn" works too)
+```
+
+```bash
+kiri-asr transcribe --language zh clip.wav
+```
+
+A model repo or folder can hold one folder per language, `km`, `en`, `zh` and `vn`, each laid
+out like any model folder. Only the language you ask for is downloaded. `kiri-asr ui` shows a
+language picker when it finds these folders. To use a folder on disk, pass it as `model`, or set
+`KIRI_ASR_MODELS` to it. The model card states the license of each language.
+
 ### Word timestamps
 
 Every result has `words`: each word with the second it starts and ends.
@@ -134,7 +151,8 @@ kiri-asr transcribe --json --segments lecture.mp3
 | `--words` | one line per word with its start and end time (with `--json`: a `words` list) |
 | `--json` | one JSON object per file |
 | `--threads N` | CPU threads to use |
-| `--model DIR` | use a model folder on disk instead of downloading |
+| `--model DIR` | use a model folder on disk, or a folder with one model folder per language |
+| `--language L` | `km`, `en`, `zh` or `vn`: which language folder to use |
 | `--hub user/repo` | download the model from another Hugging Face repo |
 
 ## Try it in the browser
@@ -192,6 +210,7 @@ listed words that nobody said. Keep the list to the terms you actually expect.
 | Option | Default | Meaning |
 |---|---|---|
 | `model` | `None` | nothing: the Kiri ASR model from Hugging Face. Or a local model folder, or a Hugging Face repo id |
+| `language` | `None` | `"km"`, `"en"`, `"zh"` or `"vi"`: which folder to use when `model` holds one per language |
 | `precision` | `"fp32"` | `"fp32"` for full precision, `"int8"` for a smaller and faster quantised model |
 | `num_threads` | `1` | CPU threads |
 | `decoding_method` | `"greedy_search"` | `"modified_beam_search"` is more accurate |
@@ -208,12 +227,12 @@ listed words that nobody said. Keep the list to the terms you actually expect.
 ## Where the model comes from
 
 With no arguments, Kiri ASR downloads its model from the Hugging Face repo
-`mrrtmob/kiri-asr-small` and caches it, so later runs start instantly and work offline.
+`kiritts/kiri-asr-medium` (about 265 MB, or 71 MB with `precision="int8"`) and caches it, so later runs start instantly and work offline.
 
 ```python
 KiriASR()                          # the default model
 KiriASR("path/to/model")           # a folder on disk
-KiriASR("user/repo")               # another Hugging Face repo
+KiriASR("kiritts/kiri-asr-small")  # the smaller, faster model, or any other Hugging Face repo
 ```
 
 Set the `KIRI_ASR_REPO` environment variable to change the default repo.
@@ -236,8 +255,8 @@ A **search** step picks the tokens, and each one it writes is fed back to the de
 Because nothing needs to see the end of the recording, text appears while you speak.
 
 Every model size shares this design; sizes differ only in how many layers each encoder
-stack has and how wide they are. The current release is the small model, about 24 million
-parameters, which runs faster than real time on one CPU core.
+stack has and how wide they are. The default is the medium model, about 66 million
+parameters; the small one has about 24 million. Both run faster than real time on one CPU core.
 
 ## What is inside
 

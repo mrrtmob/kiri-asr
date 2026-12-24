@@ -1,6 +1,7 @@
-"""Streaming Khmer ASR: the public API. The recognition engine is in kiri_asr.model."""
+"""Streaming ASR: the public API. The recognition engine is in kiri_asr.model."""
 from __future__ import annotations
 
+import json
 import os
 import time
 from dataclasses import dataclass, field
@@ -9,6 +10,7 @@ from typing import Callable, Iterable, Iterator, List, Optional, Union
 
 import numpy as np
 
+from .languages import DEFAULT_LANGUAGE, LANGUAGES, language_code, language_folders, pick_language
 from .text import normalize_text
 from .words import Token, Word, build_words
 
@@ -25,6 +27,7 @@ class _NoHotwords:
 
 _NO_HOTWORDS = _NoHotwords()
 _TAIL_PADDING_S = 0.66  # silence appended at the end so the last chunk is decoded
+_LANGUAGE_TAIL_PADDING_S = {"zh": 2.4}      # this model writes the last full stop only after a longer silence
 
 
 @dataclass
@@ -69,7 +72,7 @@ class Result:
         return self.elapsed / self.duration if self.duration > 0 else float("nan")
 
 
-DEFAULT_REPO = "mrrtmob/kiri-asr-small"     # the Kiri ASR community model on the Hugging Face Hub
+DEFAULT_REPO = "kiritts/kiri-asr-medium"    # the Kiri ASR community model on the Hugging Face Hub
 
 
 def default_repo() -> str:
@@ -77,8 +80,10 @@ def default_repo() -> str:
     return os.environ.get("KIRI_ASR_REPO") or DEFAULT_REPO
 
 
-def download_model(repo_id: Optional[str] = None, precision: str = "fp32", revision: Optional[str] = None) -> Path:
-    """Fetch a model folder from the Hugging Face Hub (cached after the first time) and return its path."""
+def download_model(repo_id: Optional[str] = None, precision: str = "fp32", revision: Optional[str] = None,
+                   language: Optional[str] = None) -> Path:
+    """Fetch a model from the Hugging Face Hub (cached after the first time) and return the repo's local folder.
+    Without ``language``: the model at the top of the repo. With it: only that language's folder, if the repo has one."""
     repo_id = repo_id or default_repo()
     try:
         from huggingface_hub import snapshot_download
@@ -87,7 +92,12 @@ def download_model(repo_id: Optional[str] = None, precision: str = "fp32", revis
     # fetch only the files for the chosen precision
     # config.json is small; the Hub counts a model download by requests for it
     allow = ["*.int8.onnx" if precision == "int8" else "*.onnx", "tokens.txt", "bpe.model", "config.json"]
-    ignore = None if precision == "int8" else ["*.int8.onnx", "*.fp16.onnx"]
+    ignore = [] if precision == "int8" else ["*.int8.onnx", "*.fp16.onnx"]
+    if language:
+        code = language_code(language)
+        allow = [f"{name}/{a}" for name in (code, *LANGUAGES[code][1]) for a in allow] + ["config.json"]
+    else:
+        ignore.append("*/*")                       # "*" also matches "/": leave the language folders out
     try:
         return Path(snapshot_download(repo_id, revision=revision, allow_patterns=allow, ignore_patterns=ignore))
     except Exception as e:
@@ -97,6 +107,12 @@ def download_model(repo_id: Optional[str] = None, precision: str = "fp32", revis
             f"instead, or set KIRI_ASR_REPO to another repo.") from e
 
 
+def _is_repo(model: PathLike) -> bool:
+    """Whether this looks like a Hub repo id, "user/repo", and not like a path."""
+    s = str(model)
+    return s.count("/") == 1 and not s.startswith((".", "/", "~")) and not s.endswith("/")
+
+
 def resolve_model(model: Optional[PathLike] = None, precision: str = "fp32", revision: Optional[str] = None) -> Path:
     """None -> the default Hub model; an existing folder -> that folder; "user/repo" -> that Hub repo."""
     if model is None or str(model) == "":
@@ -104,11 +120,64 @@ def resolve_model(model: Optional[PathLike] = None, precision: str = "fp32", rev
     p = Path(model)
     if p.is_dir():
         return p
-    s = str(model)
-    looks_like_repo = s.count("/") == 1 and not s.startswith((".", "/", "~")) and not s.endswith("/")
-    if looks_like_repo:
-        return download_model(s, precision, revision)
+    if _is_repo(model):
+        return download_model(str(model), precision, revision)
     raise FileNotFoundError(f"Model directory not found: {p}")
+
+
+def resolve_language(model: Optional[PathLike] = None, language: Optional[str] = None, precision: str = "fp32",
+                     revision: Optional[str] = None):
+    """(model folder, language code or None).
+
+    ``model`` is a folder or a Hub repo that holds one model, a folder per language (km, en, zh, vn), or both: a
+    language without its own folder uses the model at the top if that model knows it. With no model given: the
+    folder in $KIRI_ASR_MODELS, else the default Hub model."""
+    code = language_code(language) if language else None
+    if model is None or str(model) == "":
+        model = os.environ.get("KIRI_ASR_MODELS") or None
+    if model is not None and Path(model).is_dir():
+        top, found = Path(model), language_folders(model)
+        if code in found:
+            return found[code], code
+        if found and not (top / "tokens.txt").is_file():
+            code, folder = pick_language(top, code)
+            return folder, code
+        if found and code is None:
+            code = DEFAULT_LANGUAGE
+    elif code not in (None, DEFAULT_LANGUAGE) and (model is None or _is_repo(model)):
+        top = download_model(None if model is None else str(model), precision, revision, code)
+        found = language_folders(top)
+        if code in found:
+            return found[code], code
+        _check_language(top, code, str(model or default_repo()))     # before fetching the model at the top
+    folder = resolve_model(model, precision, revision)
+    _check_language(folder, code, str(folder))
+    return folder, code
+
+
+def _check_language(folder: Path, code: Optional[str], where: str) -> None:
+    known = _model_config(folder).get("languages") if code else None
+    if known and code not in known:
+        raise ValueError(f"No {LANGUAGES[code][0]} model in {where} (it has: {', '.join(known)})")
+
+
+def available_languages(model: Optional[PathLike] = None, revision: Optional[str] = None) -> List[str]:
+    """The languages that have a folder of their own in a models folder or a Hub repo (the default one if not given)."""
+    if model is None or str(model) == "":
+        model = os.environ.get("KIRI_ASR_MODELS") or default_repo()
+    if Path(model).is_dir():
+        return list(language_folders(model))
+    try:
+        from huggingface_hub import list_repo_files
+        folders = {f.split("/")[0] for f in list_repo_files(str(model), revision=revision) if f.endswith("/tokens.txt")}
+    except Exception:                              # offline: the page works with the one language that is loaded
+        return []
+    return [code for code, (_, others) in LANGUAGES.items() if folders & {code, *others}]
+
+
+def _model_config(folder: Path) -> dict:
+    f = Path(folder) / "config.json"
+    return json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
 
 
 def find_model_files(model_dir: PathLike, precision: str = "fp32") -> ModelFiles:
@@ -222,7 +291,12 @@ class Stream:
         parts = [s.text for s in self._segments]
         if self.partial:
             parts.append(self.partial)
-        return " ".join(parts)
+        return self.separator.join(parts)
+
+    @property
+    def separator(self) -> str:
+        """What stands between two segments: nothing in Chinese, a space in the other languages."""
+        return "" if self._asr.language == "zh" else " "
 
     @property
     def words(self) -> List[Word]:
@@ -242,7 +316,8 @@ class Stream:
         """Signal end of audio, flush the decoder and return the final transcript."""
         if not self._finished:
             sr = self._rate or self._asr.sample_rate
-            self._stream.accept_waveform(sr, np.zeros(int(_TAIL_PADDING_S * sr), dtype=np.float32))
+            tail = max(self._asr._tail_padding, self._rec.chunk_frames * 0.01 + 0.21)     # longer for larger chunks
+            self._stream.accept_waveform(sr, np.zeros(int(tail * sr), dtype=np.float32))
             self._stream.input_finished()
             while self._rec.is_ready(self._stream):
                 self._rec.decode_stream(self._stream)
@@ -254,10 +329,11 @@ class Stream:
 
 
 class KiriASR:
-    """Khmer streaming speech recogniser.
+    """Streaming speech recogniser for Khmer, and for other languages with a model folder for each.
 
     >>> asr = KiriASR()                        # the default model, downloaded from the Hub once
     >>> asr = KiriASR("path/to/model")         # or a local folder with *.onnx and tokens.txt
+    >>> asr = KiriASR("models", language="en")   # a folder with one model folder per language
     >>> asr.transcribe("clip.wav").text
     >>> for partial in asr.stream_file("clip.wav"):
     ...     print(partial)
@@ -271,7 +347,8 @@ class KiriASR:
                  hotwords: Optional[Iterable[str]] = None, hotwords_file: str = "", hotwords_score: float = 3.0,
                  blank_penalty: float = 0.0, revision: Optional[str] = None,
                  model_dir: Optional[PathLike] = None,
-                 word_segmenter: Union[None, bool, Callable[[str], Iterable[str]]] = None):
+                 word_segmenter: Union[None, bool, Callable[[str], Iterable[str]]] = None,
+                 language: Optional[str] = None):
         """
         model            optional. Left out: the default Kiri ASR model is downloaded from the
                          Hugging Face Hub (once, then cached). Or a local folder with
@@ -298,10 +375,17 @@ class KiriASR:
                          without spaces into a list of words. Left out: the built-in splitter
                          (``kiri_asr.split_words``). ``False``: none, so Khmer is split only at
                          the spaces the model writes.
+        language         "km", "en", "zh" or "vi" (names such as "vn" or "Chinese" work too): which
+                         language folder to use when ``model`` is a folder with one per language
         """
         from .model import Recognizer
 
-        self.model_dir = resolve_model(model if model is not None else model_dir, precision, revision)
+        self.model_dir, self.language = resolve_language(model if model is not None else model_dir, language, precision,
+                                                         revision)
+        if self.language is None:                  # a model that knows one language only says which
+            known = _model_config(self.model_dir).get("languages") or []
+            self.language = known[0] if len(known) == 1 else None
+        self._tail_padding = _LANGUAGE_TAIL_PADDING_S.get(self.language, _TAIL_PADDING_S)
         self.files = find_model_files(self.model_dir, precision)
         self.endpointing = endpointing
         self.decoding_method = decoding_method

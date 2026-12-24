@@ -105,6 +105,12 @@
     </div>
   </section>
 
+  <div class="decode" id="lang-box" hidden>
+    <label for="lang">Language</label>
+    <select id="lang"></select>
+    <small>Applies to the next file or recording.</small>
+  </div>
+
   <div class="decode">
     <label for="method">Decoding</label>
     <select id="method">
@@ -149,7 +155,33 @@ const $ = id => document.getElementById(id);
 const RATE = 16000;
 let ws = null, busy = false;
 
+// ---- language: shown when the server has a model folder for more than one -------
+const HOT_KEY = "kiri-asr-hotwords", HOT_HINT = { km: "គីរី\nKiriTTS\nសៀមរាប", en: "Kiri\nKiriTTS\nSiem Reap", zh: "吉里\nKiriTTS\n暹粒", vi: "Kiri\nKiriTTS\nXiêm Riệp" };
+function hotKey() { const l = $("lang").value; return !l || l === "km" ? HOT_KEY : HOT_KEY + "-" + l; }
+function langChanged() {
+  const l = $("lang").value;
+  if (!l) return;
+  $("text").lang = $("hot").lang = l;
+  $("hot").placeholder = HOT_HINT[l] || "";
+  try { $("hot").value = localStorage.getItem(hotKey()) || ""; } catch (e) { $("hot").value = ""; }
+  $("hot-note").textContent = "";
+  hotChanged();
+}
+$("lang").addEventListener("change", () => {
+  try { localStorage.setItem("kiri-asr-language", $("lang").value); } catch (e) {}
+  langChanged();
+});
+
 fetch("/info").then(r => r.json()).then(i => {
+  const langs = i.languages || [];
+  if (langs.length > 1) {
+    for (const l of langs) $("lang").append(new Option(l.name, l.code));
+    let l = i.language;
+    try { l = localStorage.getItem("kiri-asr-language") || l; } catch (e) {}
+    $("lang").value = langs.some(x => x.code === l) ? l : i.language;
+    $("lang-box").hidden = false;
+    langChanged();
+  }
   $("model").textContent = [i.model, i.precision].filter(Boolean).join(" · ");
   let m = i.decoding_method || "greedy_search";
   try { m = localStorage.getItem("kiri-asr-method") || m; } catch (e) {}
@@ -169,7 +201,7 @@ function hotwords() { return $("hot").value.split("\n").map(s => s.trim()).filte
 function hotChanged() {
   const n = hotwords().length;
   $("hot-count").textContent = n ? n + (n === 1 ? " word" : " words") : "none";
-  try { localStorage.setItem("kiri-asr-hotwords", $("hot").value); localStorage.setItem("kiri-asr-hot-score", $("hot-score").value); } catch (e) {}
+  try { localStorage.setItem(hotKey(), $("hot").value); localStorage.setItem("kiri-asr-hot-score", $("hot-score").value); } catch (e) {}
 }
 try {
   $("hot").value = localStorage.getItem("kiri-asr-hotwords") || "";
@@ -187,7 +219,7 @@ function fail(msg) { $("err").textContent = msg; setState("Ready"); busy = false
 function show(msg) {
   const done = msg.type === "final";
   const segs = msg.segments || [];
-  const closed = segs.map(s => s.text).join(" ");
+  const closed = segs.map(s => s.text).join(msg.separator ?? " ");
   const tail = msg.text.slice(closed.length);
   const t = $("text"); t.textContent = "";
   t.append(closed);
@@ -211,6 +243,7 @@ function connect(sampleRate) {
     s.binaryType = "arraybuffer";
     s.onopen = () => {
       const start = { type: "start", sample_rate: sampleRate, decoding_method: $("method").value };
+      if ($("lang").value) start.language = $("lang").value;
       if (!$("hot-box").hidden) { start.hotwords = hotwords(); start.hotwords_score = Number($("hot-score").value); }
       $("hot-note").textContent = "";
       s.send(JSON.stringify(start)); resolve(s);

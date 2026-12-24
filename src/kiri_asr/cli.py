@@ -10,8 +10,10 @@ def main(argv=None) -> int:
     t = sub.add_parser("transcribe", help="transcribe audio files")
     t.add_argument("files", nargs="+", help="audio files (wav, flac, ogg, mp3)")
     src = t.add_mutually_exclusive_group()
-    src.add_argument("--model", help="local model folder; default: the Kiri ASR model from the Hugging Face Hub")
+    src.add_argument("--model", help="local model folder, or a folder with one model folder per language "
+                     "(km, en, zh, vn); default: $KIRI_ASR_MODELS, else the Kiri ASR model from the Hugging Face Hub")
     src.add_argument("--hub", help="another Hugging Face repo id to download the model from")
+    t.add_argument("--language", help="km, en, zh or vn: which language folder to use")
     t.add_argument("--precision", choices=["fp32", "int8"], default="fp32",
                    help="fp32 (default) or int8 (quantised: smaller and faster)")
     t.add_argument("--threads", type=int, default=1)
@@ -29,8 +31,10 @@ def main(argv=None) -> int:
     t.add_argument("--json", action="store_true", help="one JSON object per file")
     u = sub.add_parser("ui", help="local web page to test with file upload and the microphone")
     usrc = u.add_mutually_exclusive_group()
-    usrc.add_argument("--model", help="local model folder; default: the Kiri ASR model from the Hugging Face Hub")
+    usrc.add_argument("--model", help="local model folder, or a folder with one model folder per language "
+                     "(km, en, zh, vn); default: $KIRI_ASR_MODELS, else the Kiri ASR model from the Hugging Face Hub")
     usrc.add_argument("--hub", help="another Hugging Face repo id to download the model from")
+    u.add_argument("--language", help="the language to start with: km, en, zh or vn")
     u.add_argument("--precision", choices=["fp32", "int8"], default="fp32",
                    help="fp32 (default) or int8 (quantised: smaller and faster)")
     u.add_argument("--threads", type=int, default=2)
@@ -48,14 +52,18 @@ def main(argv=None) -> int:
     if args.command == "ui":
         args.segments = True   # split at pauses so long microphone sessions stay accurate
 
-    from .recognizer import KiriASR, default_repo
+    from .recognizer import KiriASR, available_languages, default_repo
 
     kwargs = dict(precision=args.precision, num_threads=args.threads, decoding_method=args.decoding_method,
                   blank_penalty=args.blank_penalty,
                   hotwords_file=args.hotwords_file, hotwords_score=args.hotwords_score,
                   provider=args.provider, endpointing=args.segments)
+    source, language = args.model or args.hub, args.language     # neither: the default Hub model
+    languages = available_languages(source) if args.command == "ui" else []
+    if "km" in languages and not language:
+        language = "km"
     try:
-        asr = KiriASR(args.model or args.hub, **kwargs)     # neither given: the default Hub model
+        asr = KiriASR(source, language=language, **kwargs)
     except (FileNotFoundError, ValueError, ImportError) as e:
         print(f"kiri-asr: {e}", file=sys.stderr)
         return 2
@@ -63,8 +71,11 @@ def main(argv=None) -> int:
     if args.command == "ui":
         from pathlib import Path
         from .ui import serve
+
+        def load(code):                            # each language's model is loaded (or downloaded) when first used
+            return KiriASR(source, language=code, **{**kwargs, "hotwords_file": ""})   # the file is for the first language
         try:
-            serve(asr, host=args.host, port=args.port, open_browser=not args.no_browser,
+            serve(asr, languages=languages, load=load, host=args.host, port=args.port, open_browser=not args.no_browser,
                   model_name=f"{Path(args.model).name if args.model else (args.hub or default_repo())} · {args.precision}"
                              + (f" · blank penalty {args.blank_penalty:g}" if args.blank_penalty else ""))
         except ImportError as e:

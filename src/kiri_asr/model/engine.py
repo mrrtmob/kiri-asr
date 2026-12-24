@@ -5,6 +5,11 @@ The model is three ONNX files:
   decoder  the last two output tokens                  -> a vector summarising them
   joiner   encoder vector + decoder vector             -> a score for every token and for "nothing"
 
+Two optional extras are recognised from the files themselves:
+  * a decoder with a memory (inputs h and c) sees every token so far, not only the last few;
+  * a joiner with a second output, "duration", also says how many frames to move on after a
+    token or "nothing" (0 = write another token on the same frame).
+
 A stream is decoded one encoder chunk at a time (the chunk length is fixed in the model
 file), so text is available while audio is still arriving.
 """
@@ -20,6 +25,7 @@ from .resample import Resampler
 
 BLANK = 0                      # token id of "nothing on this frame"
 FRAME_SECONDS = 0.04           # one encoder output frame
+MAX_TOKENS_PER_FRAME = 5       # for models with durations: move on after this many tokens on one frame
 
 _PROVIDERS = {"cpu": "CPUExecutionProvider", "cuda": "CUDAExecutionProvider", "coreml": "CoreMLExecutionProvider"}
 
@@ -65,7 +71,9 @@ class Stream:
         # tokens -> (log prob, trailing blank frames, position in the hotword graph or None,
         #            the encoder frame each token was written on, counted from the stream start)
         graph = self.context_graph
-        self.hyps: Dict[Tuple[int, ...], tuple] = {ctx: (0.0, 0, graph.root if graph else None, ())}
+        # models with durations have a fifth value: the next encoder frame this hypothesis reads
+        ahead = (self.frames_total,) if self._rec.has_durations else ()
+        self.hyps: Dict[Tuple[int, ...], tuple] = {ctx: (0.0, 0, graph.root if graph else None, ()) + ahead}
         self.frames_decoded = 0
 
     def accept_waveform(self, sample_rate: int, samples: np.ndarray) -> None:
@@ -125,6 +133,9 @@ class Recognizer:
         self._enc_inputs = self.encoder.get_inputs()
         self._enc_outputs = [o.name for o in self.encoder.get_outputs()]
         self.context_size = int(self.decoder.get_inputs()[0].shape[1])
+        memory = {i.name: i.shape[1] for i in self.decoder.get_inputs() if i.name in ("h", "c")}
+        self._dec_memory = int(memory["h"]) if memory else 0       # size of the decoder's memory, 0 = none
+        self.has_durations = len(self.joiner.get_outputs()) > 1
         self.tokens = load_tokens(tokens)
         self.decoding_method = decoding_method
         self.blank_penalty = float(blank_penalty)
@@ -133,6 +144,7 @@ class Recognizer:
         self.rule1, self.rule2, self.rule3 = rule1_min_trailing_silence, rule2_min_trailing_silence, rule3_min_utterance_length
         self.context_graph = context_graph
         self._dec_cache: Dict[Tuple[int, ...], np.ndarray] = {}
+        self._dec_states: Dict[Tuple[int, ...], tuple] = {}
 
     # ---- model calls ------------------------------------------------------------
     def _initial_states(self) -> Dict[str, np.ndarray]:
@@ -141,7 +153,11 @@ class Recognizer:
                                  np.int64 if "int64" in i.type else np.float32)
                 for i in self._enc_inputs if i.name != "x"}
 
-    def _decoder_out(self, context: Tuple[int, ...]) -> np.ndarray:
+    def _decoder_out(self, tokens: Tuple[int, ...]) -> np.ndarray:
+        """The decoder's vector after ``tokens`` (the start context and everything written since)."""
+        if self._dec_memory:
+            return self._decoder_state(tokens)[0]
+        context = tokens[-self.context_size:]
         v = self._dec_cache.get(context)
         if v is None:
             v = self.decoder.run(None, {"y": np.array([context], np.int64)})[0][0]
@@ -150,9 +166,29 @@ class Recognizer:
             self._dec_cache[context] = v
         return v
 
+    def _decoder_state(self, tokens: Tuple[int, ...]) -> tuple:
+        """(vector, h, c) of a decoder with a memory: its state after the tokens before, moved on by the last one."""
+        start = len(tokens)
+        while start >= self.context_size and tokens[:start] not in self._dec_states:
+            start -= 1
+        state = self._dec_states.get(tokens[:start])
+        if state is None:
+            start = self.context_size - 1
+            state = (None, np.zeros((1, self._dec_memory), np.float32), np.zeros((1, self._dec_memory), np.float32))
+        if len(self._dec_states) > 4000:
+            self._dec_states.clear()
+        for n in range(start + 1, len(tokens) + 1):
+            y = np.array([tokens[n - self.context_size:n]], np.int64)
+            out, h, c = self.decoder.run(["decoder_out", "new_h", "new_c"], {"y": y, "h": state[1], "c": state[2]})
+            state = self._dec_states[tokens[:n]] = (out[0], h, c)
+        return state
+
+    def _join(self, enc_frame: np.ndarray, dec: np.ndarray) -> List[np.ndarray]:
+        """enc_frame [D], dec [N, D] -> [logits [N, vocab]], and [N, durations] if the model has them."""
+        return self.joiner.run(None, {"encoder_out": np.repeat(enc_frame[None], len(dec), 0), "decoder_out": dec})
+
     def _joiner_logits(self, enc_frame: np.ndarray, dec: np.ndarray) -> np.ndarray:
-        """enc_frame [D], dec [N, D] -> logits [N, vocab]."""
-        return self.joiner.run(None, {"encoder_out": np.repeat(enc_frame[None], len(dec), 0), "decoder_out": dec})[0]
+        return self._join(enc_frame, dec)[0]
 
     # ---- the stream API -----------------------------------------------------------
     def create_stream(self, context_graph=None, decoding_method: Optional[str] = None) -> Stream:
@@ -174,7 +210,8 @@ class Recognizer:
         s._frames = s._frames[self.chunk_shift:]
         out = self.encoder.run(self._enc_outputs, dict(s.enc_states, x=x[None]))
         s.enc_states = {name[len("new_"):]: v for name, v in zip(self._enc_outputs[1:], out[1:])}
-        step = self._greedy_step if s.decoding_method == "greedy_search" else self._beam_step
+        step = (self._duration_step if self.has_durations else
+                self._greedy_step if s.decoding_method == "greedy_search" else self._beam_step)
         for frame in out[0][0]:
             step(s, frame)
             s.frames_decoded += 1
@@ -182,7 +219,7 @@ class Recognizer:
 
     def _greedy_step(self, s: Stream, frame: np.ndarray) -> None:
         (toks, (lp, trailing, _, frames)), = s.hyps.items()
-        logits = self._joiner_logits(frame, self._decoder_out(toks[-self.context_size:])[None])[0]
+        logits = self._joiner_logits(frame, self._decoder_out(toks)[None])[0]
         if self.blank_penalty:
             logits = logits.copy()
             logits[BLANK] -= self.blank_penalty
@@ -193,7 +230,7 @@ class Recognizer:
     def _beam_step(self, s: Stream, frame: np.ndarray) -> None:
         """Keep the best few hypotheses; each may add at most one token per frame."""
         keys = list(s.hyps)
-        dec = np.stack([self._decoder_out(k[-self.context_size:]) for k in keys])
+        dec = np.stack([self._decoder_out(k) for k in keys])
         logits = self._joiner_logits(frame, dec)
         if self.blank_penalty:
             logits = logits.copy()
@@ -224,6 +261,56 @@ class Recognizer:
                            frames if lp > old[0] else old[3])
         s.hyps = new
 
+    def _duration_step(self, s: Stream, frame: np.ndarray) -> None:
+        """One frame for a model with durations. A hypothesis that has jumped past this frame waits;
+        the others choose a token (or nothing) together with how many frames to move on."""
+        now = s.frames_total
+        beam = 1 if s.decoding_method == "greedy_search" else self.max_active_paths
+        graph = s.context_graph if beam > 1 else None
+        waiting = {k: v for k, v in s.hyps.items() if v[4] > now}
+        active = {k: v for k, v in s.hyps.items() if v[4] <= now}
+        for turn in range(MAX_TOKENS_PER_FRAME):
+            if not active:
+                break
+            last = turn == MAX_TOKENS_PER_FRAME - 1
+            keys = list(active)
+            logits, durations = self._join(frame, np.stack([self._decoder_out(k) for k in keys]))
+            if self.blank_penalty:
+                logits = logits.copy()
+                logits[:, BLANK] -= self.blank_penalty
+            scores, durations = _log_softmax(logits), _log_softmax(durations)
+            choices = []                               # (score, hypothesis, token, frames to move on)
+            for h, k in enumerate(keys):
+                n = min(beam, scores.shape[1])
+                for y in (np.argpartition(-scores[h], n - 1)[:n] if n > 1 else [scores[h].argmax()]):
+                    first = 1 if y == BLANK else 0     # "nothing" always moves on
+                    d = first + int(durations[h, first:].argmax())
+                    choices.append((active[k][0] + float(scores[h, y]) + float(durations[h, d]), k, int(y), d))
+            choices.sort(key=lambda c: -c[0])
+            again: Dict[Tuple[int, ...], tuple] = {}
+            for lp, k, y, d in choices[:beam]:
+                _, trailing, state, frames, _ = active[k]
+                if y == BLANK:
+                    nk, trailing = k, trailing + d
+                else:
+                    nk, trailing, frames = k + (y,), max(0, d - 1), frames + (now,)
+                    if graph is not None:
+                        bonus, state = graph.step(state, y)
+                        lp += bonus
+                    if d == 0 and last:
+                        d = 1
+                into = waiting if d else again
+                new, old = (lp, trailing, state, frames, now + d), into.get(nk)
+                if old is not None:                    # the same text reached two ways
+                    new = (float(np.logaddexp(old[0], lp)),) + (new if lp > old[0] else old)[1:]
+                into[nk] = new
+            active = again
+            ranked = sorted([(v[0], 0, k) for k, v in waiting.items()] + [(v[0], 1, k) for k, v in active.items()],
+                            key=lambda r: -r[0])[:beam]
+            waiting = {k: waiting[k] for _, a, k in ranked if not a}
+            active = {k: active[k] for _, a, k in ranked if a}
+        s.hyps = waiting
+
     def get_result(self, s: Stream) -> str:
         toks = s.best()[0][self.context_size:]
         return "".join(self.tokens[t] for t in toks).replace("▁", " ").strip()
@@ -238,7 +325,8 @@ class Recognizer:
         """A pause long enough to end the segment, or a segment that has run too long."""
         if not self.endpointing:
             return False
-        toks, (_, trailing, _state, _frames) = s.best()
+        toks, value = s.best()
+        trailing = value[1]
         silence = trailing * FRAME_SECONDS
         has_text = len(toks) > self.context_size
         return (silence >= self.rule1

@@ -7,6 +7,7 @@ is built from the tokens that spell it:
   * a stretch of Khmer has no spaces between its words, so it goes through a Khmer word
     splitter (kiri_asr.khmer_words, or one you pass in). Without one, a stretch of Khmer
     between two spaces stays one unit;
+  * Chinese and Japanese characters are one word each;
   * punctuation stays with the word before it.
 
 Times are estimates in 40 ms steps. A token is written once the model has heard it, so a
@@ -38,6 +39,22 @@ class Word:
 
 def is_khmer(ch: str) -> bool:
     return "ក" <= ch <= "៿" or "᧠" <= ch <= "᧿"
+
+
+def _is_cjk(ch: str) -> bool:
+    return "\u3040" <= ch <= "\u30ff" or "\u3400" <= ch <= "\u9fff" or "\uf900" <= ch <= "\ufaff"
+
+
+def _split_cjk(text: str) -> List[str]:
+    """Each Chinese or Japanese character on its own, other letters and digits kept together."""
+    parts: List[str] = []
+    for c in text:
+        if parts and (_is_punct(c) or all(map(_is_punct, parts[-1]))
+                      or not (_is_cjk(c) or any(map(_is_cjk, parts[-1])))):
+            parts[-1] += c
+        else:
+            parts.append(c)
+    return parts
 
 
 def _is_punct(ch: str) -> bool:
@@ -132,7 +149,7 @@ def build_words(tokens: Sequence[Token], start: float, end: float,
     for a, b, khmer in _spans(chars):
         text = "".join(chars[a:b])
         i = a
-        for part in (_split_khmer(text, segmenter) if khmer else [text]):
+        for part in (_split_khmer(text, segmenter) if khmer else _split_cjk(text)):
             j = i + len(part)
             words.append(Word(part, round(begins[i], 2), round(max(ends[j - 1], begins[i] + 0.01), 2)))
             i = j
